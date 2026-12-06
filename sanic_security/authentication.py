@@ -14,6 +14,7 @@ from sanic_security.exceptions import (
     DeactivatedError,
     ExpiredError,
     AuditWarning,
+    ChallengeError,
 )
 from sanic_security.models import Account, AuthenticationSession, Role, TwoStepSession
 from sanic_security.utils import get_ip, password_hasher
@@ -186,6 +187,8 @@ async def fulfill_second_factor(request: Request) -> AuthenticationSession:
     if not authentication_session.requires_second_factor:
         raise DeactivatedError("Session second factor requirement already met.", 403)
     two_step_session = await TwoStepSession.decode(request, tag="2fa")
+    if two_step_session.bearer_id != authentication_session.bearer_id:
+        raise ChallengeError("Two-step session does not belong to this account.")
     two_step_session.validate()
     await two_step_session.check_code(request.form.get("code"))
     authentication_session.requires_second_factor = False

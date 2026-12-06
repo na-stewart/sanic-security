@@ -676,18 +676,29 @@ class AuthenticationSession(Session):
 
         Raises:
             ExpiredError
+            SecondFactorRequiredError
+            DeletedError
+            UnverifiedError
+            DisabledError
 
         Returns:
             session
         """
-        if self.active and not is_expired(self.refresh_expiration_date):
-            await self.deactivate()
-            logging.info(
-                f"Client {get_ip(request)} has refreshed authentication session {self.id}."
-            )
-            return await self.new(request, self.bearer)
-        else:
+        if (
+            not self.active
+            or not self.refresh_expiration_date
+            or is_expired(self.refresh_expiration_date)
+        ):
             raise ExpiredError
+        if self.requires_second_factor:
+            raise SecondFactorRequiredError
+        if not self.anonymous:
+            self.bearer.validate()
+        await self.deactivate()
+        logging.info(
+            f"Client {get_ip(request)} has refreshed authentication session {self.id}."
+        )
+        return await self.new(request, self.bearer)
 
     @classmethod
     async def new(
