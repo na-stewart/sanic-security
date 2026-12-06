@@ -307,7 +307,7 @@ def validate_password(password: str) -> str:
     return password
 
 
-def initialize_security(app: Sanic, create_root: bool = True) -> None:
+def initialize_security(app: Sanic, create_root: bool = False) -> None:
     """
     Audits configuration, creates root administrator account, and attaches session middleware.
 
