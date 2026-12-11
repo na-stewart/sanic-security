@@ -17,7 +17,6 @@ from sanic_security.exceptions import (
     AuditWarning,
     ChallengeError,
     NotFoundError,
-    JWTDecodeError,
 )
 from sanic_security.models import Account, AuthenticationSession, Role, TwoStepSession
 from sanic_security.utils import get_ip, password_hasher
@@ -124,6 +123,8 @@ async def login(
         else:
             account = await Account.get_via_credential(email)
     except NotFoundError:
+        # Responds exactly as an incorrect password would, in the same amount of time, so that whether an
+        # account exists is not revealed.
         with suppress(VerificationError, InvalidHashError):
             password_hasher.verify(get_decoy_hash(), "decoy")
         logger.warning(
@@ -253,26 +254,23 @@ async def authenticate(request: Request) -> AuthenticationSession:
         CredentialsError
     """
 
-    authentication_jwt = AuthenticationSession.decode_raw(request)
-    if "id" not in authentication_jwt:
-        raise JWTDecodeError("Session token is missing its identifier.")
-    if config.IP_RECOGNITION:
-        if not await AuthenticationSession.filter(
-            bearer=authentication_jwt.get("bearer"),
+    authentication_session = await AuthenticationSession.decode(request)
+    if (
+        config.IP_RECOGNITION
+        and not await AuthenticationSession.filter(
+            bearer_id=authentication_session.bearer_id,
             active=True,
             deleted=False,
             ip=get_ip(request),
-        ).exists():
-            logger.warning(
-                f"Unrecognized client {get_ip(request)} attempted to utilize authentication session {authentication_jwt["id"]}."
-            )
-            await AuthenticationSession.filter(id=authentication_jwt["id"]).update(
-                active=False
-            )
-            raise DeactivatedError("Client is unrecognized.")
-    authentication_session = await AuthenticationSession.decode(
-        request, authentication_jwt
-    )
+        ).exists()
+    ):
+        logger.warning(
+            f"Unrecognized client {get_ip(request)} attempted to utilize authentication session {authentication_session.id}."
+        )
+        if authentication_session.active:
+            authentication_session.active = False
+            await authentication_session.save(update_fields=["active"])
+        raise DeactivatedError("Client is unrecognized.")
     try:
         authentication_session.validate()
         if not authentication_session.anonymous:

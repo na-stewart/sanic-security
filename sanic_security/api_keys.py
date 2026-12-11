@@ -40,7 +40,7 @@ SOFTWARE.
 
 async def create_api_key(
     request: Request,
-    account: Account | None,
+    account: Account,
     name: str,
     *permissions: str,
     expiration: int = None,
@@ -90,9 +90,7 @@ async def create_api_key(
     return api_key, key
 
 
-async def revoke_api_key(
-    request: Request, account: Account | None, api_key_id: str
-) -> ApiKey:
+async def revoke_api_key(request: Request, account: Account, api_key_id: str) -> ApiKey:
     """
     Revokes an API key belonging to an account, rendering it permanently unusable.
 
@@ -175,8 +173,8 @@ async def authenticate_api_key(request: Request) -> ApiKey:
     now = datetime.datetime.now(datetime.UTC)
     # Recorded at most once a minute so that authenticating does not cost a write on every request.
     if not api_key.last_used or now - api_key.last_used > datetime.timedelta(minutes=1):
-        await ApiKey.filter(id=api_key.id).update(last_used=now)
         api_key.last_used = now
+        await api_key.save(update_fields=["last_used"])
     request.ctx.api_key = api_key
     return api_key
 

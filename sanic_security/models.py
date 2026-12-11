@@ -184,22 +184,21 @@ class Account(BaseModel):
         """
         if config.MAX_LOGIN_ATTEMPTS <= 0:
             return
-        # Incremented in the database so that concurrent attempts cannot slip past the limit.
-        await Account.filter(id=self.id).update(login_attempts=F("login_attempts") + 1)
+        # Incremented by the database so that concurrent attempts cannot slip past the limit.
+        self.login_attempts = F("login_attempts") + 1
+        await self.save(update_fields=["login_attempts"])
         await self.refresh_from_db(fields=["login_attempts"])
         if self.login_attempts >= config.MAX_LOGIN_ATTEMPTS:
             self.login_attempts = 0
             self.locked_until = get_expiration_date(config.LOGIN_LOCKOUT_EXPIRATION)
-            await Account.filter(id=self.id).update(
-                login_attempts=0, locked_until=self.locked_until
-            )
+            await self.save(update_fields=["login_attempts", "locked_until"])
 
     async def record_successful_login(self) -> None:
         """Clears failed logins."""
         if self.login_attempts or self.locked_until:
             self.login_attempts = 0
             self.locked_until = None
-            await Account.filter(id=self.id).update(login_attempts=0, locked_until=None)
+            await self.save(update_fields=["login_attempts", "locked_until"])
 
     async def disable(self):
         """
@@ -803,11 +802,11 @@ class ApiKey(BaseModel):
     """
     Authenticates a client programmatically without a session, either on behalf of an account or anonymously.
 
-    The key itself is never stored, only a SHA-256 hash of it. It is returned once on creation and cannot be recovered.
+    The key itself is never stored, only a hash of it keyed with config.SECRET. It is returned once on creation and cannot be recovered.
 
     Attributes:
         name (str): Label used to distinguish keys, such as the application or device utilizing it.
-        key_hash (str): SHA-256 hash of the key.
+        key_hash (str): HMAC-SHA256 hash of the key, keyed with config.SECRET.
         hint (str): Last four characters of the key, used to help identify it once it can no longer be displayed.
         permissions (list[str]): Narrows what the key can authorize, must be in wildcard format (printer:query, dashboard:info,delete). When null, the key is permitted everything its bearer is, or nothing if anonymous.
         expiration_date (datetime): Date and time the key expires and can no longer be used. Never expires when null.
