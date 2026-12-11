@@ -884,7 +884,7 @@ class ApiKey(BaseModel):
     @staticmethod
     def hash(key: str) -> str:
         """
-        Hashes a key for storage and lookup. Keys are long and random, so unlike passwords a fast hash is sufficient.
+        Hashes a key for storage and lookup using a server-side secret.
 
         Args:
             key (str): Key being hashed.
@@ -892,7 +892,9 @@ class ApiKey(BaseModel):
         Returns:
             key_hash
         """
-        return hashlib.sha256(key.encode()).hexdigest()
+        return hmac.new(
+            config.SECRET.encode(), key.encode(), hashlib.sha256
+        ).hexdigest()
 
     @classmethod
     async def new(
