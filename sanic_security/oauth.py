@@ -124,7 +124,7 @@ def verify_oauth_state(request: Request) -> None:
 async def oauth_callback(
     request: Request,
     client: BaseOAuth2,
-    redirect_uri: str = config.OAUTH_REDIRECT,
+    redirect_uri: str = None,
     code_verifier: str = None,
     link: bool = True,
     verify_state: bool = True,
@@ -136,7 +136,7 @@ async def oauth_callback(
     Args:
         request (Request): Sanic request parameter.
         client (BaseOAuth2): OAuth provider.
-        redirect_uri (str): The URL where the user was redirected after authorization.
+        redirect_uri (str): The URL where the user was redirected after authorization, defaults to config.OAUTH_REDIRECT.
         code_verifier (str): Optional code verifier used in the [PKCE](https://datatracker.ietf.org/doc/html/rfc7636)) flow.
         link (bool): Determines if client is logged into account on OAuth flow completion.
         verify_state (bool): Requires the state stored by oauth_redirect to match. Only disable if the state is verified elsewhere.
@@ -153,7 +153,7 @@ async def oauth_callback(
     try:
         token_info = await client.get_access_token(
             request.args.get("code"),
-            redirect_uri,
+            redirect_uri or config.OAUTH_REDIRECT,
             code_verifier,
         )
         if "expires_at" not in token_info:

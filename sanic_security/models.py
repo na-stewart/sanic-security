@@ -3,7 +3,6 @@ import binascii
 import datetime
 import hashlib
 import hmac
-import logging
 import re
 import secrets
 import uuid
@@ -11,6 +10,7 @@ from typing import Union
 
 import jwt
 from jwt import InvalidTokenError
+from sanic.log import logger
 from sanic.request import Request
 from sanic.response import HTTPResponse
 from tortoise import fields, Model
@@ -739,7 +739,7 @@ class AuthenticationSession(Session):
         if not self.anonymous:
             self.bearer.validate()
         await self.deactivate()
-        logging.info(
+        logger.info(
             f"Client {get_ip(request)} has refreshed authentication session {self.id}."
         )
         return await self.new(request, self.bearer)

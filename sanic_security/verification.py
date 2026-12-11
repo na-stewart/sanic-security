@@ -5,6 +5,7 @@ from sanic.log import logger
 from sanic.request import Request
 
 from sanic_security.exceptions import (
+    CredentialsError,
     JWTDecodeError,
     NotFoundError,
     MaxedOutChallengeError,
@@ -53,6 +54,7 @@ async def request_two_step_verification(
 
     Raises:
         NotFoundError
+        CredentialsError
 
     Returns:
          two_step_session
@@ -63,8 +65,10 @@ async def request_two_step_verification(
             await two_step_session.deactivate()
         if not account:
             account = two_step_session.bearer
-    if request.form.get("email") or not account:
+    if request.form.get("email"):
         account = await Account.get_via_email(request.form.get("email"))
+    elif not account:
+        raise CredentialsError("Email not provided.")
     two_step_session = await TwoStepSession.new(request, account, tag=tag)
     request.ctx.session = two_step_session
     return two_step_session

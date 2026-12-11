@@ -82,7 +82,7 @@ Sanic Security configuration is merely a `SimpleNamespace` that can be modified 
 ```python
 from sanic_security.configuration import config as security_config
 
-security_config.SECRET = "This is a big secret. Shhhhh"
+security_config.SECRET = "<a long random string unique to your application>"
 security_config.CAPTCHA_FONT = "resources/captcha-font.ttf"
 ```
 
@@ -121,7 +121,7 @@ You can load environment variables with a different prefix via `security_config.
 | **MAX_LOGIN_ATTEMPTS**                | 5                            | The amount of consecutive failed logins allowed before an account is temporarily locked. Setting to 0 will disable locking.       |
 | **LOGIN_LOCKOUT_EXPIRATION**          | 300                          | The amount of seconds an account is locked for once the maximum amount of failed logins is reached.                               |
 | **INITIAL_ADMIN_EMAIL**               | admin@example.com            | Email used when creating the initial admin account.                                                                               |
-| **INITIAL_ADMIN_PASSWORD**            | admin123                     | Password used when creating the initial admin account.                                                                            |
+| **INITIAL_ADMIN_PASSWORD**            | P@$$W0rd                     | Password used when creating the initial admin account.                                                                            |
 | **SMTP_HOSTNAME**                     | smtp.example.com             | The hostname of the SMTP server used for sending emails.                                                                          |
 | **SMTP_USERNAME**                     | None                         | The username used to authenticate with the SMTP server.                                                                           |
 | **SMTP_PASSWORD**                     | None                         | The password used to authenticate with the SMTP server. Keep it safe.                                                             |
@@ -221,7 +221,7 @@ Phone can be null or empty.
 | **username** | example             |
 | **email**    | example@example.com |
 | **phone**    | 19811354186         |
-| **password** | examplepass         |
+| **password** | Examp!epass1        |
 
 ```python
 @app.post("api/security/register")
@@ -650,7 +650,7 @@ async def on_revoke_api_key(request):
 
 * Set the `TEST_DATABASE_URL` configuration value.
 
-* Make sure the test Sanic instance (`test/server.py`) is running on your machine.
+* Make sure the test Sanic instance (`test/__init__.py`) is running on your machine.
 
 * Run the test client (`test/tests.py`) for results.
 

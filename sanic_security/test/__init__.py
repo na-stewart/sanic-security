@@ -401,10 +401,7 @@ async def on_oauth_callback(request):
         google_oauth,
         "http://localhost:8000/api/test/oauth/callback",
     )
-    response = json(
-        "OAuth successful.",
-        {"token_info": token_info, "auth_session": authentication_session.json},
-    )
+    response = json("OAuth successful.", authentication_session.json)
     oauth_encode(response, token_info)
     authentication_session.encode(response)
     return response
@@ -417,15 +414,18 @@ async def on_oauth_token(request):
     token_info = await oauth_decode(request, google_oauth)
     return json(
         "Access token retrieved!",
-        {"token_info": token_info, "auth_session": request.ctx.session.json},
+        {
+            "expires_at": token_info["expires_at"],
+            "auth_session": request.ctx.session.json,
+        },
     )
 
 
 @app.route("api/test/oauth/revoke", methods=["GET", "POST"])
 async def on_oauth_revoke(request):
     """OAuth token revocation."""
-    token_info = await oauth_revoke(request, google_oauth)
-    return json("Access token revoked!", token_info)
+    await oauth_revoke(request, google_oauth)
+    return json("Access token revoked!", None)
 
 
 @app.exception(SecurityError)
@@ -462,7 +462,7 @@ MHlkstd6FFYu5lJQcuppOm79iQIDAQAB
 -----END PUBLIC KEY-----
 """
 config.INITIAL_ADMIN_EMAIL = "admin@login.test"
-config.INITIAL_ADMIN_PASSWORD = "P@$$W0rd"
+config.INITIAL_ADMIN_PASSWORD = "T3st!Adm1n"
 config.SESSION_ENCODING_ALGORITHM = "RS256"
 config.ALLOW_LOGIN_WITH_USERNAME = True
 config.SESSION_SECURE = False

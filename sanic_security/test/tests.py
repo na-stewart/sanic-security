@@ -353,7 +353,7 @@ class LoginTest(TestCase):
         """Initial admin account login and authorization."""
         login_response = self.client.post(
             "http://127.0.0.1:8000/api/test/auth/login",
-            auth=("admin@login.test", "P@$$W0rd"),
+            auth=("admin@login.test", "T3st!Adm1n"),
         )
         assert login_response.status_code == 200, login_response.text
         permitted_authorization_response = self.client.post(
@@ -476,6 +476,13 @@ class VerificationTest(TestCase):
         assert (
             two_step_verification_attempt_response.status_code == 200
         ), two_step_verification_attempt_response.text
+        with httpx.Client() as sessionless_client:
+            no_email_request_response = sessionless_client.post(
+                "http://127.0.0.1:8000/api/test/two-step/request"
+            )
+            assert (
+                no_email_request_response.status_code == 400
+            ), no_email_request_response.text
 
     def test_account_verification(self):
         """Account registration and verification process with successful login."""
