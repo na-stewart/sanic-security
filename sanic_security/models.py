@@ -1,8 +1,10 @@
 import base64
 import datetime
+import hashlib
 import hmac
 import logging
 import re
+import secrets
 import uuid
 from typing import Union
 
@@ -752,3 +754,181 @@ class Role(BaseModel):
             "description": self.description,
             "permissions": self.permissions,
         }
+
+
+class ApiKey(BaseModel):
+    """
+    Authenticates a client programmatically without a session, either on behalf of an account or anonymously.
+
+    The key itself is never stored, only a SHA-256 hash of it. It is returned once on creation and cannot be recovered.
+
+    Attributes:
+        name (str): Label used to distinguish keys, such as the application or device utilizing it.
+        key_hash (str): SHA-256 hash of the key.
+        hint (str): Last four characters of the key, used to help identify it once it can no longer be displayed.
+        permissions (list[str]): Narrows what the key can authorize, must be in wildcard format (printer:query, dashboard:info,delete). When null, the key is permitted everything its bearer is, or nothing if anonymous.
+        expiration_date (datetime): Date and time the key expires and can no longer be used. Never expires when null.
+        last_used (datetime): Date and time the key was last utilized for authentication, accurate to the minute.
+        active (bool): Determines if the key can be used.
+        bearer (ForeignKeyRelation[Account]): Account associated with this key. Anonymous when null.
+    """
+
+    name: str = fields.CharField(max_length=255)
+    key_hash: str = fields.CharField(unique=True, max_length=64)
+    hint: str = fields.CharField(max_length=4)
+    permissions: list[str] = fields.JSONField(null=True)
+    expiration_date: datetime.datetime = fields.DatetimeField(null=True)
+    last_used: datetime.datetime = fields.DatetimeField(null=True)
+    active: bool = fields.BooleanField(default=True)
+    bearer: fields.ForeignKeyRelation["Account"] = fields.ForeignKeyField(
+        "models.Account", null=True
+    )
+
+    def validate(self) -> None:
+        """
+        Raises an error with respect to key state.
+
+        Raises:
+            DeletedError
+            ExpiredError
+            DeactivatedError
+        """
+        if self.deleted:
+            raise DeletedError("API key has been deleted.")
+        elif not self.active:
+            raise DeactivatedError("API key has been revoked.")
+        elif is_expired(self.expiration_date):
+            raise ExpiredError("API key has expired.")
+
+    async def revoke(self) -> None:
+        """
+        Renders key revoked and therefor unusable.
+
+        Raises:
+            DeactivatedError
+        """
+        if self.active:
+            self.active = False
+            await self.save(update_fields=["active"])
+        else:
+            raise DeactivatedError("API key is already revoked.", 403)
+
+    @property
+    def json(self) -> dict:
+        return {
+            "id": self.id,
+            "date_created": str(self.date_created),
+            "date_updated": str(self.date_updated),
+            "name": self.name,
+            "hint": self.hint,
+            "permissions": self.permissions,
+            "expiration_date": str(self.expiration_date),
+            "last_used": str(self.last_used),
+            "bearer": self.bearer_id,
+            "active": self.active,
+        }
+
+    @property
+    def anonymous(self) -> bool:
+        """
+        Determines if an account is associated with key.
+
+        Returns:
+            anonymous
+        """
+        return self.bearer_id is None
+
+    @staticmethod
+    def hash(key: str) -> str:
+        """
+        Hashes a key for storage and lookup. Keys are long and random, so unlike passwords a fast hash is sufficient.
+
+        Args:
+            key (str): Key being hashed.
+
+        Returns:
+            key_hash
+        """
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    @classmethod
+    async def new(
+        cls,
+        account: Account = None,
+        name: str = None,
+        permissions: list[str] = None,
+        expiration: int = None,
+    ):
+        """
+        Creates a key with pre-set values.
+
+        Args:
+            account (Account): Account being associated to the key, the key is anonymous if none.
+            name (str): Label used to distinguish the key.
+            permissions (list[str]): What the key can authorize. Narrows the permissions of its bearer, or is all an anonymous key is permitted.
+            expiration (int): The amount of seconds till key expiration, overrides config.API_KEY_EXPIRATION. Setting to 0 will disable expiration.
+
+        Returns:
+            api_key, key
+        """
+        key = f"{config.API_KEY_PREFIX}_{secrets.token_urlsafe(32)}"
+        api_key = await cls.create(
+            name=name,
+            key_hash=cls.hash(key),
+            hint=key[-4:],
+            permissions=permissions or None,
+            expiration_date=get_expiration_date(
+                config.API_KEY_EXPIRATION if expiration is None else expiration
+            ),
+            bearer=account,
+        )
+        return api_key, key
+
+    @classmethod
+    async def get_via_key(cls, key: str):
+        """
+        Retrieve a key model with the key provided by the client.
+
+        Args:
+            key (str): Key associated to key model being retrieved.
+
+        Returns:
+            api_key
+
+        Raises:
+            NotFoundError
+        """
+        try:
+            return (
+                await cls.filter(key_hash=cls.hash(key), deleted=False)
+                .prefetch_related("bearer")
+                .get()
+            )
+        except DoesNotExist:
+            raise NotFoundError("API key could not be found.")
+
+    @classmethod
+    async def get_associated(cls, account: Account = None):
+        """
+        Retrieves keys associated to an account.
+
+        Args:
+            account (Account): Account associated with keys being retrieved, anonymous keys are retrieved if none.
+
+        Returns:
+            api_keys
+
+        Raises:
+            NotFoundError
+        """
+        api_keys = await (
+            cls.filter(bearer=account, deleted=False)
+            if account
+            else cls.filter(bearer_id__isnull=True, deleted=False)
+        ).all()
+        if not api_keys:
+            raise NotFoundError("No API keys associated to account were found.")
+        return api_keys
+
+    class Meta:
+        table = "api_key"

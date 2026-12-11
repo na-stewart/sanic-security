@@ -48,6 +48,9 @@ DEFAULT_CONFIG = {
     "INITIAL_ADMIN_EMAIL": "admin@example.com",
     "INITIAL_ADMIN_PASSWORD": "admin123",
     "IP_RECOGNITION": True,
+    "API_KEY_PREFIX": "sk",
+    "API_KEY_HEADER": "X-API-Key",
+    "API_KEY_EXPIRATION": 0,
     "SMTP_HOSTNAME": "smtp.example.com",
     "SMTP_PORT": 587,
     "SMTP_USERNAME": None,
@@ -84,6 +87,9 @@ class Config(SimpleNamespace):
         AUTHENTICATION_REFRESH_EXPIRATION (int): The amount of seconds till authentication session refresh expiration. Setting to 0 will disable refresh mechanism.
         ALLOW_LOGIN_WITH_USERNAME (bool): Allows login via username and email.
         IP_RECOGNITION (bool): Client will be logged out if ip address is unrecognized.
+        API_KEY_PREFIX (str): Prefix attached to the beginning of API keys, making them identifiable to users and secret scanners.
+        API_KEY_HEADER (str): The header API keys are retrieved from when not provided as a bearer token via the authorization header.
+        API_KEY_EXPIRATION (int): The amount of seconds till API key expiration on creation. Setting to 0 will disable expiration.
         INITIAL_ADMIN_EMAIL (str): Email used when creating the initial admin account.
         INITIAL_ADMIN_PASSWORD (str): Password used when creating the initial admin account.
         SMTP_HOSTNAME (str): The hostname of the SMTP server used for sending emails.
@@ -116,6 +122,9 @@ class Config(SimpleNamespace):
     AUTHENTICATION_REFRESH_EXPIRATION: int
     ALLOW_LOGIN_WITH_USERNAME: bool
     IP_RECOGNITION: bool
+    API_KEY_PREFIX: str
+    API_KEY_HEADER: str
+    API_KEY_EXPIRATION: int
     INITIAL_ADMIN_EMAIL: str
     INITIAL_ADMIN_PASSWORD: str
     SMTP_HOSTNAME: str

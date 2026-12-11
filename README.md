@@ -26,6 +26,7 @@
     * [CAPTCHA](#captcha)
     * [Two-step Verification](#two-step-verification)
     * [Authorization](#authorization)
+    * [API Keys](#api-keys)
     * [Testing](#testing)
     * [Tortoise](#tortoise)
 * [Contributing](#contributing)
@@ -42,6 +43,7 @@ Provides authentication, authorization, and verification features including:
 * Image & audio CAPTCHA
 * Two-step verification
 * Role based authorization with wildcard permissions
+* API keys
 * Logging & auditing
 
 Visit [security.na-stewart.com](https://security.na-stewart.com) for documentation.
@@ -122,6 +124,9 @@ You can load environment variables with a different prefix via `security_config.
 | **AUTHENTICATION_REFRESH_EXPIRATION** | 604800                       | The amount of seconds till authentication refresh expiration. Setting to 0 will disable refresh mechanism.                        |
 | **ALLOW_LOGIN_WITH_USERNAME**         | False                        | Allows login via username; unique constraint is disabled when set to false.                                                       |
 | **IP_RECOGNITION**                    | True                         | Client will be logged out if ip address is unrecognized.                                                                          |
+| **API_KEY_PREFIX**                    | sk                           | Prefix attached to the beginning of API keys, making them identifiable to users and secret scanners.                              |
+| **API_KEY_HEADER**                    | X-API-Key                    | The header API keys are retrieved from when not provided as a bearer token via the authorization header.                          |
+| **API_KEY_EXPIRATION**                | 0                            | The amount of seconds till API key expiration on creation. Setting to 0 will disable expiration.                                  |
 | **INITIAL_ADMIN_EMAIL**               | admin@example.com            | Email used when creating the initial admin account.                                                                               |
 | **INITIAL_ADMIN_PASSWORD**            | admin123                     | Password used when creating the initial admin account.                                                                            |
 | **SMTP_HOSTNAME**                     | smtp.example.com             | The hostname of the SMTP server used for sending emails.                                                                          |
@@ -549,6 +554,121 @@ async def on_check_roles(request):
 async def on_check_roles(request):
     return json("Account is authorized.", request.ctx.session.json)
 ```
+
+## API Keys
+
+API keys authenticate a client programmatically, with no session or cookie involved. This makes them suited for scripts, 
+integrations, and other services consuming your API. A key either acts on behalf of an account or is anonymous.
+
+Only a hash of a key is stored, meaning a key is only ever available when it is created and must be relayed to the user 
+immediately. A lost key cannot be recovered, only revoked and replaced.
+
+Keys are provided by the client as a bearer token via the authorization header (`Authorization: Bearer sk_...`) or via 
+the header defined by `API_KEY_HEADER` (`X-API-Key: sk_...`).
+
+* Create API Key
+
+| Key      | Value         |
+|----------|---------------|
+| **name** | Build server  |
+
+```python
+@app.post("api/security/key")
+@requires_authentication
+async def on_create_api_key(request):
+    api_key, key = await create_api_key(
+        request,
+        request.ctx.session.bearer,
+        request.form.get("name"),
+        "channels:view",  # Permissions are optional.
+        "voice:*",
+        expiration=2592000,  # Optional, overrides the API_KEY_EXPIRATION configuration value.
+    )
+    return json(
+        "API key created. Store it somewhere safe as it will not be shown again.",
+        {"key": key, "api_key": api_key.json},
+    )
+```
+
+* Create Anonymous API Key
+
+An anonymous key belongs to no account, which suits service-to-service access where there is no user to act as. 
+`request.ctx.api_key.anonymous` is true and `request.ctx.api_key.bearer` is none for these keys.
+
+The permissions of an anonymous key are granted outright as there is no account to limit them, and a key created 
+without any is permitted nothing. Make sure only trusted clients can reach wherever these keys are created, and never 
+pass along permissions provided by the client.
+
+```python
+@app.post("api/security/key/anon")
+@requires_permission("keys:create")
+async def on_create_anonymous_api_key(request):
+    api_key, key = await create_api_key(
+        request, None, request.form.get("name"), "weather:view", "forecast:view"
+    )
+    return json(
+        "API key created. Store it somewhere safe as it will not be shown again.",
+        {"key": key, "api_key": api_key.json},
+    )
+```
+
+* Authenticate API Key
+
+```python
+@app.get("api/security/key/auth")
+async def on_authenticate_api_key(request):
+    api_key = await authenticate_api_key(request)
+    return json("API key is valid.", api_key.json)
+```
+
+* Requires API Key (this method is not called directly and instead used as a decorator)
+
+```python
+@app.get("api/security/key/auth")
+@requires_api_key
+async def on_authenticate_api_key(request):
+    return json("API key is valid.", request.ctx.api_key.json)
+```
+
+* Check API Key Permissions
+
+A permission must be granted by the roles of the account the key belongs to. If the key was created with permissions,
+the permission must be granted by the key as well. A key can therefore be narrowed to a subset of what its account is 
+permitted, but can never be permitted more. An anonymous key only requires the permission be granted by the key itself.
+
+```python
+@app.post("api/security/key/perms")
+async def on_check_api_key_perms(request):
+    api_key = await check_api_key_permissions(request, "channels:view", "voice:*")
+    return json("API key is authorized.", api_key.json)
+```
+
+* Requires API Key With Permissions (this method is not called directly and instead used as a decorator)
+
+```python
+@app.post("api/security/key/perms")
+@requires_api_key("channels:view", "voice:*")
+async def on_check_api_key_perms(request):
+    return json("API key is authorized.", request.ctx.api_key.json)
+```
+
+* Revoke API Key
+
+| Key    | Value                                |
+|--------|--------------------------------------|
+| **id** | 0b8d7c41-6c0f-4d0c-9f0e-3a1f6f2a9c55 |
+
+```python
+@app.post("api/security/key/revoke")
+@requires_authentication
+async def on_revoke_api_key(request):
+    api_key = await revoke_api_key(
+        request, request.ctx.session.bearer, request.form.get("id")
+    )
+    return json("API key revoked.", api_key.json)
+```
+
+Pass `None` in place of the account to revoke an anonymous key.
 
 ## Testing
 

@@ -481,6 +481,239 @@ class AuthorizationTest(TestCase):
         ), prohibited_authorization_response.text
 
 
+class ApiKeyTest(TestCase):
+    """API key creation, authentication, authorization, and revocation tests."""
+
+    def setUp(self):
+        self.client = httpx.Client()
+
+    def tearDown(self):
+        self.client.close()
+
+    def login(self, name: str):
+        self.client.post(
+            "http://127.0.0.1:8000/api/test/account",
+            data={"email": f"{name}@apikey.test", "username": name},
+        )
+        login_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/login",
+            auth=(f"{name}@apikey.test", "password"),
+        )
+        assert login_response.status_code == 200, login_response.text
+
+    def create_key(self, **data) -> dict:
+        create_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key", data={"name": "Test key", **data}
+        )
+        assert create_response.status_code == 200, create_response.text
+        return json.loads(create_response.text)["data"]
+
+    def test_api_key_authentication(self):
+        """Authentication with an API key through both supported headers and no session."""
+        self.login("api_key_auth")
+        created = self.create_key()
+        assert created["key"].startswith("sk_"), created
+        assert created["key"] not in json.dumps(created["api_key"]), created
+        with httpx.Client() as sessionless_client:
+            bearer_response = sessionless_client.post(
+                "http://127.0.0.1:8000/api/test/key/auth",
+                headers={"Authorization": f"Bearer {created['key']}"},
+            )
+            assert bearer_response.status_code == 200, bearer_response.text
+            bearer_data = json.loads(bearer_response.text)["data"]
+            assert bearer_data["bearer"]["username"] == "api_key_auth", bearer_data
+            assert bearer_data["api_key"]["last_used"] != "None", bearer_data
+            header_response = sessionless_client.post(
+                "http://127.0.0.1:8000/api/test/key/auth",
+                headers={"X-API-Key": created["key"]},
+            )
+            assert header_response.status_code == 200, header_response.text
+
+    def test_invalid_api_key(self):
+        """Authentication with a missing, incorrect, and malformed API key."""
+        missing_response = self.client.post("http://127.0.0.1:8000/api/test/key/auth")
+        assert missing_response.status_code == 401, missing_response.text
+        incorrect_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/auth",
+            headers={"X-API-Key": "sk_incorrect"},
+        )
+        assert incorrect_response.status_code == 401, incorrect_response.text
+        malformed_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/auth",
+            headers={"Authorization": "Bearer"},
+        )
+        assert malformed_response.status_code == 401, malformed_response.text
+
+    def test_invalid_api_key_creation(self):
+        """API key creation without a name and without being logged in."""
+        self.login("api_key_invalid")
+        nameless_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key", data={"name": " "}
+        )
+        assert nameless_response.status_code == 400, nameless_response.text
+        with httpx.Client() as sessionless_client:
+            sessionless_response = sessionless_client.post(
+                "http://127.0.0.1:8000/api/test/key", data={"name": "Test key"}
+            )
+            assert sessionless_response.status_code == 401, sessionless_response.text
+
+    def test_api_key_revocation(self):
+        """Revoked API key can no longer be used and cannot be revoked by another account."""
+        self.login("api_key_revoke")
+        created = self.create_key()
+        with httpx.Client() as other_client:
+            other_client.post(
+                "http://127.0.0.1:8000/api/test/account",
+                data={"email": "other@apikey.test", "username": "api_key_other"},
+            )
+            other_client.post(
+                "http://127.0.0.1:8000/api/test/auth/login",
+                auth=("other@apikey.test", "password"),
+            )
+            other_revoke_response = other_client.post(
+                "http://127.0.0.1:8000/api/test/key/revoke",
+                data={"id": created["api_key"]["id"]},
+            )
+            assert other_revoke_response.status_code == 404, other_revoke_response.text
+        revoke_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/revoke",
+            data={"id": created["api_key"]["id"]},
+        )
+        assert revoke_response.status_code == 200, revoke_response.text
+        revoked_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/auth",
+            headers={"X-API-Key": created["key"]},
+        )
+        assert revoked_response.status_code == 401, revoked_response.text
+        revoke_again_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/revoke",
+            data={"id": created["api_key"]["id"]},
+        )
+        assert revoke_again_response.status_code == 403, revoke_again_response.text
+
+    def test_api_key_expiration(self):
+        """Expired API key can no longer be used."""
+        self.login("api_key_expire")
+        created = self.create_key(expiration=3600)
+        assert created["api_key"]["expiration_date"] != "None", created
+        headers = {"X-API-Key": created["key"]}
+        expire_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/expire", headers=headers
+        )
+        assert expire_response.status_code == 200, expire_response.text
+        expired_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/auth", headers=headers
+        )
+        assert expired_response.status_code == 401, expired_response.text
+
+    def test_api_key_permissions(self):
+        """API key is limited to its own permissions and those of its account."""
+        self.login("api_key_perms")
+        self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/roles/assign",
+            data={"name": "ApiKeyTestPerms", "permissions": "perm1:*, perm2:retrieve"},
+        )
+        unscoped_headers = {"X-API-Key": self.create_key()["key"]}
+        scoped_headers = {
+            "X-API-Key": self.create_key(permissions="perm1:retrieve, perm3:*")["key"]
+        }
+
+        def authorize(headers: dict, permissions_required: str) -> int:
+            return self.client.post(
+                "http://127.0.0.1:8000/api/test/key/perms",
+                headers=headers,
+                data={"permissions_required": permissions_required},
+            ).status_code
+
+        # Unscoped key is permitted everything its account is and nothing more.
+        assert authorize(unscoped_headers, "perm1:create") == 200
+        assert authorize(unscoped_headers, "perm2:retrieve") == 200
+        assert authorize(unscoped_headers, "perm2:delete") == 403
+        # Scoped key is narrowed to its own permissions.
+        assert authorize(scoped_headers, "perm1:retrieve") == 200
+        assert authorize(scoped_headers, "perm1:create") == 403
+        assert authorize(scoped_headers, "perm2:retrieve") == 403
+        assert authorize(scoped_headers, "perm2:retrieve, perm1:retrieve") == 200
+        # Key permissions cannot exceed those of its account.
+        assert authorize(scoped_headers, "perm3:retrieve") == 403
+
+    def test_anonymous_api_key(self):
+        """Anonymous API key authenticates without an account and is permitted only what it was created with."""
+        create_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/anon",
+            data={"name": "Anonymous key", "permissions": "perm1:retrieve, perm2:*"},
+        )
+        assert create_response.status_code == 200, create_response.text
+        created = json.loads(create_response.text)["data"]
+        assert created["api_key"]["bearer"] is None, created
+        headers = {"X-API-Key": created["key"]}
+        authenticate_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/auth", headers=headers
+        )
+        assert authenticate_response.status_code == 200, authenticate_response.text
+        assert json.loads(authenticate_response.text)["data"]["bearer"] is None
+
+        def authorize(headers: dict, permissions_required: str) -> int:
+            return self.client.post(
+                "http://127.0.0.1:8000/api/test/key/perms",
+                headers=headers,
+                data={"permissions_required": permissions_required},
+            ).status_code
+
+        assert authorize(headers, "perm1:retrieve") == 200
+        assert authorize(headers, "perm2:delete") == 200
+        assert authorize(headers, "perm1:create") == 403
+        assert authorize(headers, "perm3:retrieve") == 403
+        # Anonymous key without permissions authenticates but authorizes nothing.
+        unpermitted = json.loads(
+            self.client.post(
+                "http://127.0.0.1:8000/api/test/key/anon", data={"name": "No perms"}
+            ).text
+        )["data"]
+        unpermitted_headers = {"X-API-Key": unpermitted["key"]}
+        assert (
+            self.client.post(
+                "http://127.0.0.1:8000/api/test/key/auth", headers=unpermitted_headers
+            ).status_code
+            == 200
+        )
+        assert authorize(unpermitted_headers, "perm1:retrieve") == 403
+        # Anonymous key is not revocable through an account, nor an account's key anonymously.
+        self.login("api_key_anon")
+        account_revoke_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/revoke",
+            data={"id": created["api_key"]["id"]},
+        )
+        assert account_revoke_response.status_code == 404, account_revoke_response.text
+        anonymous_revoke_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/anon/revoke",
+            data={"id": self.create_key()["api_key"]["id"]},
+        )
+        assert (
+            anonymous_revoke_response.status_code == 404
+        ), anonymous_revoke_response.text
+        revoke_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/key/anon/revoke",
+            data={"id": created["api_key"]["id"]},
+        )
+        assert revoke_response.status_code == 200, revoke_response.text
+        assert authorize(headers, "perm1:retrieve") == 401
+
+    def test_get_associated_api_keys(self):
+        """Retrieve API keys associated to logged in account without exposing them."""
+        self.login("api_key_associated")
+        created = self.create_key()
+        retrieve_associated_response = self.client.get(
+            "http://127.0.0.1:8000/api/test/key/associated"
+        )
+        assert (
+            retrieve_associated_response.status_code == 200
+        ), retrieve_associated_response.text
+        assert created["key"] not in retrieve_associated_response.text
+        associated = json.loads(retrieve_associated_response.text)["data"]
+        assert len(associated) == 1 and associated[0]["hint"] == created["key"][-4:]
+
+
 class MiscTest(TestCase):
     """Miscellaneous tests that cannot be categorized."""
 
