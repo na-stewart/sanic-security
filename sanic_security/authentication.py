@@ -196,6 +196,113 @@ async def logout(request: Request) -> AuthenticationSession:
     return authentication_session
 
 
+async def change_password(
+    request: Request,
+    account: Account,
+    password: str = None,
+    current_password: str = None,
+) -> Account:
+    """
+    Changes the password of an account, requiring its current password. Every authentication session of the account
+    is deactivated other than the client's.
+
+    Args:
+        request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): current_password, password.
+        account (Account): The account having its password changed, typically the bearer of the client's authentication session.
+        password (str): Overrides the new password retrieved via the request form-data.
+        current_password (str): Overrides the current password retrieved via the request form-data.
+
+    Returns:
+        account
+
+    Raises:
+        CredentialsError
+    """
+    if not account.password:
+        raise CredentialsError(
+            "Account has no password to change, it must be reset instead."
+        )
+    if account.locked:
+        raise CredentialsError("Too many failed login attempts, try again later.", 429)
+    try:
+        password_hasher.verify(
+            account.password,
+            current_password or request.form.get("current_password") or "",
+        )
+    except (VerificationError, InvalidHashError):
+        # Counted as a failed login so that the current password cannot be guessed here without limit.
+        await account.record_failed_login()
+        logger.warning(
+            f"Client {get_ip(request)} has failed to change the password of account {account.id}."
+        )
+        raise CredentialsError("Incorrect password.", 401)
+    await update_password(
+        account,
+        password or request.form.get("password"),
+        getattr(request.ctx, "session", None),
+    )
+    logger.info(
+        f"Client {get_ip(request)} has changed the password of account {account.id}."
+    )
+    return account
+
+
+async def reset_password(
+    request: Request, account: Account, password: str = None
+) -> Account:
+    """
+    Resets the password of an account without requiring its current password, the client must therefore have been
+    verified beforehand via two-step verification or other method. Every authentication session of the account is
+    deactivated.
+
+    Args:
+        request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): password.
+        account (Account): The account having its password reset, typically the bearer of the client's two-step session.
+        password (str): Overrides the new password retrieved via the request form-data.
+
+    Returns:
+        account
+
+    Raises:
+        CredentialsError
+    """
+    await update_password(account, password or request.form.get("password"))
+    logger.info(
+        f"Client {get_ip(request)} has reset the password of account {account.id}."
+    )
+    return account
+
+
+async def update_password(
+    account: Account, password: str, session: AuthenticationSession = None
+) -> None:
+    """
+    Stores a new password for an account, clears its failed logins, and deactivates its authentication sessions.
+
+    Args:
+        account (Account): The account having its password updated.
+        password (str): The new password, must meet formatting requirements and differ from the current password.
+        session (AuthenticationSession): Authentication session that remains active.
+
+    Raises:
+        CredentialsError
+    """
+    validate_password(password)
+    with suppress(VerificationError, InvalidHashError):
+        password_hasher.verify(account.password, password)
+        raise CredentialsError("Password must differ from the current password.")
+    account.password = password_hasher.hash(password)
+    account.login_attempts = 0
+    account.locked_until = None
+    await account.save(update_fields=["password", "login_attempts", "locked_until"])
+    for authentication_session in await AuthenticationSession.filter(
+        bearer=account, active=True, deleted=False
+    ).all():
+        if not session or authentication_session.id != session.id:
+            authentication_session.active = False
+            await authentication_session.save(update_fields=["active"])
+
+
 async def fulfill_second_factor(request: Request) -> AuthenticationSession:
     """
     Fulfills client authentication session's second factor requirement via two-step session code.

@@ -501,6 +501,135 @@ class LoginTest(TestCase):
         recognized_response = self.client.post(url("api/test/auth"), headers=office)
         assert recognized_response.status_code == 200, recognized_response.text
 
+    def test_change_password(self):
+        """Password change requires the current password and logs out every other session of the account."""
+        self.client.post(
+            url("api/test/account"),
+            data={"email": "change@login.test", "username": "change_password"},
+        )
+        credentials = ("change@login.test", "password")
+        with httpx.Client() as other_client:
+            for client in (self.client, other_client):
+                login_response = client.post(
+                    url("api/test/auth/login"), auth=credentials
+                )
+                assert login_response.status_code == 200, login_response.text
+            for data, status_code in (
+                ({"current_password": "incorrect", "password": "N3w!Passw0rd"}, 401),
+                ({"password": "N3w!Passw0rd"}, 401),
+                ({"current_password": "password", "password": "weak"}, 400),
+                ({"current_password": "password", "password": "password"}, 400),
+                ({"current_password": "password", "password": "N3w!Passw0rd"}, 200),
+            ):
+                change_response = self.client.post(
+                    url("api/test/auth/password"), data=data
+                )
+                assert change_response.status_code == status_code, (
+                    data,
+                    change_response.text,
+                )
+            unchanged_response = self.client.post(
+                url("api/test/auth/password"),
+                data={"current_password": "N3w!Passw0rd", "password": "N3w!Passw0rd"},
+            )
+            assert unchanged_response.status_code == 400, unchanged_response.text
+            assert "differ" in unchanged_response.text, unchanged_response.text
+            authenticate_response = self.client.post(url("api/test/auth"))
+            assert authenticate_response.status_code == 200, authenticate_response.text
+            other_authenticate_response = other_client.post(url("api/test/auth"))
+            assert (
+                other_authenticate_response.status_code == 401
+            ), other_authenticate_response.text
+            old_login_response = other_client.post(
+                url("api/test/auth/login"), auth=credentials
+            )
+            assert old_login_response.status_code == 401, old_login_response.text
+            new_login_response = other_client.post(
+                url("api/test/auth/login"),
+                auth=("change@login.test", "N3w!Passw0rd"),
+            )
+            assert new_login_response.status_code == 200, new_login_response.text
+
+    def test_password_overrides(self):
+        """Passwords passed into the change and reset methods are used in place of those in the form."""
+        self.client.post(
+            url("api/test/account"),
+            data={"email": "override@login.test", "username": "override_password"},
+        )
+        login_response = self.client.post(
+            url("api/test/auth/login"), auth=("override@login.test", "password")
+        )
+        assert login_response.status_code == 200, login_response.text
+        change_response = self.client.post(
+            url("api/test/auth/password"),
+            params={"current_password": "password", "password": "Passed!Thr0ugh"},
+            data={"current_password": "incorrect", "password": "weak"},
+        )
+        assert change_response.status_code == 200, change_response.text
+        two_step_request_response = self.client.post(
+            url("api/test/two-step/request"), data={"email": "override@login.test"}
+        )
+        reset_response = self.client.post(
+            url("api/test/auth/password/reset"),
+            params={"password": "Passed!Thr0ugh2"},
+            data={"code": data_of(two_step_request_response), "password": "weak"},
+        )
+        assert reset_response.status_code == 200, reset_response.text
+        for password, status_code in (
+            ("Passed!Thr0ugh", 401),
+            ("Passed!Thr0ugh2", 200),
+        ):
+            login_response = self.client.post(
+                url("api/test/auth/login"), auth=("override@login.test", password)
+            )
+            assert login_response.status_code == status_code, login_response.text
+
+    def test_reset_password(self):
+        """Password reset after two-step verification unlocks the account and logs out every session of it."""
+        self.client.post(
+            url("api/test/account"),
+            data={"email": "reset@login.test", "username": "reset_password"},
+        )
+        login_response = self.client.post(
+            url("api/test/auth/login"), auth=("reset@login.test", "password")
+        )
+        assert login_response.status_code == 200, login_response.text
+        with httpx.Client() as other_client:
+            for _ in range(5):
+                other_client.post(
+                    url("api/test/auth/login"), auth=("reset@login.test", "incorrect")
+                )
+            locked_login_response = other_client.post(
+                url("api/test/auth/login"), auth=("reset@login.test", "password")
+            )
+            assert locked_login_response.status_code == 429, locked_login_response
+            unverified_reset_response = other_client.post(
+                url("api/test/auth/password/reset"),
+                data={"password": "N3w!Passw0rd"},
+            )
+            assert (
+                unverified_reset_response.status_code == 401
+            ), unverified_reset_response.text
+            two_step_request_response = other_client.post(
+                url("api/test/two-step/request"), data={"email": "reset@login.test"}
+            )
+            assert two_step_request_response.status_code == 200
+            reset_response = other_client.post(
+                url("api/test/auth/password/reset"),
+                data={
+                    "code": data_of(two_step_request_response),
+                    "password": "N3w!Passw0rd",
+                },
+            )
+            assert reset_response.status_code == 200, reset_response.text
+            new_login_response = other_client.post(
+                url("api/test/auth/login"),
+                auth=("reset@login.test", "N3w!Passw0rd"),
+            )
+            assert new_login_response.status_code == 200, new_login_response.text
+        authenticate_response = self.client.post(url("api/test/auth"))
+        assert authenticate_response.status_code == 401, authenticate_response.text
+
     def test_initial_admin_login(self):
         """Initial admin account login and authorization."""
         login_response = self.client.post(
@@ -965,6 +1094,18 @@ class OAuthTest(TestCase):
         assert usernames[0] == "collision", usernames
         assert usernames[1].startswith("collision_"), usernames
         assert len(usernames[2]) == 32, usernames
+
+    def test_oauth_change_password(self):
+        """Account created via OAuth has no password to change."""
+        callback_response = self.authorize(
+            self.client, "first", "1009", "passwordless@oauth.test"
+        )
+        assert callback_response.status_code == 200, callback_response.text
+        change_response = self.client.post(
+            url("api/test/auth/password"),
+            data={"current_password": "", "password": "N3w!Passw0rd"},
+        )
+        assert change_response.status_code == 400, change_response.text
 
     def test_oauth_without_email(self):
         """OAuth login is rejected if the provider does not provide an email."""

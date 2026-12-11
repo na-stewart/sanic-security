@@ -14,6 +14,8 @@ from sanic_security.authentication import (
     logout,
     fulfill_second_factor,
     initialize_security,
+    change_password,
+    reset_password,
 )
 from sanic_security.api_keys import (
     create_api_key,
@@ -275,6 +277,29 @@ async def on_request_verification(request):
 async def on_verification_attempt(request):
     """Attempt two-step verification challenge."""
     return json("Two step verification attempt successful!", request.ctx.session.json)
+
+
+@app.post("api/test/auth/password")
+@requires_authentication
+async def on_change_password(request):
+    """Change the password of the authenticated account, passwords in the query override those in the form."""
+    account = await change_password(
+        request,
+        request.ctx.session.bearer,
+        request.args.get("password"),
+        request.args.get("current_password"),
+    )
+    return json("Password changed!", account.json)
+
+
+@app.post("api/test/auth/password/reset")
+@requires_two_step_verification("forgot-pass")
+async def on_reset_password(request):
+    """Reset the password of the account that completed two-step verification, password in the query overrides the form."""
+    account = await reset_password(
+        request, request.ctx.session.bearer, request.args.get("password")
+    )
+    return json("Password reset!", account.json)
 
 
 @app.post("api/test/auth/roles")

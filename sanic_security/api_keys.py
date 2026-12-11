@@ -50,11 +50,6 @@ async def create_api_key(
     The key is only ever available here, as it is hashed before being stored, so it must be relayed to the user
     immediately.
 
-    A key is only permitted what it was created with, and a key created without permissions is permitted nothing.
-    The permissions of a key with an account must also be granted by that account's roles. The permissions of an
-    anonymous key are granted outright as there is no account to limit them, so never pass permissions to an
-    anonymous key that the client creating it has not been authorized for.
-
     Args:
         request (Request): Sanic request parameter.
         account (Account): The account the key authenticates as, typically the bearer of the client's authentication session. The key is anonymous if none.
