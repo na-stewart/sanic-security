@@ -180,7 +180,6 @@ async def oauth_callback(
                     await account.save(update_fields=["oauth_id"])
                 else:
                     username = email.split("@")[0][:32]
-                    # Usernames must be unique when they can be logged in with.
                     if (
                         config.ALLOW_LOGIN_WITH_USERNAME
                         and await Account.filter(username=username).exists()

@@ -123,10 +123,8 @@ async def login(
         else:
             account = await Account.get_via_credential(email)
     except NotFoundError:
-        # Responds exactly as an incorrect password would, in the same amount of time, so that whether an
-        # account exists is not revealed.
         with suppress(VerificationError, InvalidHashError):
-            password_hasher.verify(get_decoy_hash(), "decoy")
+            password_hasher.verify(password_hasher.hash("decoy-password"), "decoy")
         logger.warning(
             f"Client {get_ip(request)} has failed to log into an account that does not exist."
         )
@@ -156,18 +154,6 @@ async def login(
         f"Client {get_ip(request)} has logged in with authentication session {authentication_session.id}."
     )
     return authentication_session
-
-
-@functools.lru_cache(maxsize=1)
-def get_decoy_hash() -> str:
-    """
-    A hash verified against when logging into an account that does not exist, so the attempt takes as long as one
-    made against an account that does.
-
-    Returns:
-        decoy_hash
-    """
-    return password_hasher.hash("decoy-password")
 
 
 async def logout(request: Request) -> AuthenticationSession:

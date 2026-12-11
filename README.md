@@ -43,7 +43,7 @@ Provides authentication, authorization, and verification features including:
 * Image & audio CAPTCHA
 * Two-step verification
 * Role based authorization with wildcard permissions
-* API keys
+* Custom API keys
 * Logging & auditing
 
 Visit [security.na-stewart.com](https://security.na-stewart.com) for documentation.
@@ -131,8 +131,7 @@ You can load environment variables with a different prefix via `security_config.
 
 Sanic Security's authentication and verification sessions are created for the user after the user logs in or requests some form of verification (two-step, captcha). 
 The session data is then encoded into a JWT and stored on a cookie on the user’s browser. The session cookie is then sent along with every subsequent request. 
-The server can then compare the session stored on the cookie against the session information stored in the database to verify 
-user’s identity and send a response with the corresponding state.
+The server can then compare the session stored on the cookie against the session information stored in the database to verify  user’s identity and send a response with the corresponding state.
 
 * Initialize Sanic Security as follows:
 ```python
@@ -342,24 +341,6 @@ Requires the current password. Every other authentication session of the account
 async def on_change_password(request):
     account = await change_password(request, request.ctx.session.bearer)
     return json("Password changed.", account.json)
-```
-
-* Reset Password (with two-step verification)
-
-Does not require the current password, so the client must be verified beforehand. Every authentication session of the 
-account is logged out and the account is unlocked if it was frozen by failed logins.
-
-| Key          | Value        |
-|--------------|--------------|
-| **code**     | T2I58I       |
-| **password** | N3w!Passw0rd |
-
-```python
-@app.post("api/security/password/reset")
-@requires_two_step_verification("forgot-pass")
-async def on_reset_password(request):
-    account = await reset_password(request, request.ctx.session.bearer)
-    return json("Password reset.", account.json)
 ```
 
 * Authenticate

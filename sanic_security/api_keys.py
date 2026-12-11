@@ -47,8 +47,7 @@ async def create_api_key(
 ) -> tuple[ApiKey, str]:
     """
     Creates an API key that authenticates a client on behalf of an account, or anonymously if no account is passed.
-    The key is only ever available here, as it is hashed before being stored, so it must be relayed to the user
-    immediately.
+    The key is only ever available here as it is hashed before being stored, so it must be relayed to the user immediately.
 
     Args:
         request (Request): Sanic request parameter.
