@@ -808,7 +808,7 @@ class ApiKey(BaseModel):
         name (str): Label used to distinguish keys, such as the application or device utilizing it.
         key_hash (str): HMAC-SHA256 hash of the key, keyed with config.SECRET.
         hint (str): Last four characters of the key, used to help identify it once it can no longer be displayed.
-        permissions (list[str]): Narrows what the key can authorize, must be in wildcard format (printer:query, dashboard:info,delete). When null, the key is permitted everything its bearer is, or nothing if anonymous.
+        permissions (list[str]): What the key can authorize, must be in wildcard format (printer:query, dashboard:info,delete). Must also be granted by the roles of its bearer if it has one. When null, the key is permitted nothing.
         expiration_date (datetime): Date and time the key expires and can no longer be used. Never expires when null.
         last_used (datetime): Date and time the key was last utilized for authentication, accurate to the minute.
         active (bool): Determines if the key can be used.
@@ -909,7 +909,7 @@ class ApiKey(BaseModel):
         Args:
             account (Account): Account being associated to the key, the key is anonymous if none.
             name (str): Label used to distinguish the key.
-            permissions (list[str]): What the key can authorize. Narrows the permissions of its bearer, or is all an anonymous key is permitted.
+            permissions (list[str]): What the key can authorize, the key is permitted nothing if none. Must also be granted by the roles of its bearer if it has one.
             expiration (int): The amount of seconds till key expiration, overrides config.API_KEY_EXPIRATION. Setting to 0 will disable expiration.
 
         Returns:

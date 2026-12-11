@@ -558,7 +558,7 @@ async def on_create_api_key(request):
         request,
         request.ctx.session.bearer,
         request.form.get("name"),
-        "channels:view",  # Permissions are optional.
+        "channels:view",  # A key created without permissions is permitted nothing.
         "voice:*",
         expiration=2592000,  # Optional, overrides the API_KEY_EXPIRATION configuration value.
     )
@@ -610,9 +610,9 @@ async def on_authenticate_api_key(request):
 
 * Check API Key Permissions
 
-A permission must be granted by the roles of the account the key belongs to. If the key was created with permissions,
-the permission must be granted by the key as well. A key can therefore be narrowed to a subset of what its account is 
-permitted, but can never be permitted more. An anonymous key only requires the permission be granted by the key itself.
+A permission must be granted by both the key and the roles of the account the key belongs to. A key can therefore 
+never be permitted more than its account is, and a key created without permissions is permitted nothing. An anonymous 
+key only requires the permission be granted by the key itself.
 
 ```python
 @app.post("api/security/key/perms")

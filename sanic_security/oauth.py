@@ -161,6 +161,9 @@ async def oauth_callback(
         authentication_session = None
         if link:
             provider_id, email = await client.get_id_email(token_info["access_token"])
+            if not email:
+                raise OAuthError("OAuth provider did not provide an email.")
+            email = email.lower()
             # Identifiers are only unique to the provider issuing them, so the provider is stored alongside.
             oauth_id = f"{client.name}:{provider_id}"
             try:
@@ -176,9 +179,16 @@ async def oauth_callback(
                     account.oauth_id = oauth_id
                     await account.save(update_fields=["oauth_id"])
                 else:
+                    username = email.split("@")[0][:32]
+                    # Usernames must be unique when they can be logged in with.
+                    if (
+                        config.ALLOW_LOGIN_WITH_USERNAME
+                        and await Account.filter(username=username).exists()
+                    ):
+                        username = f"{username[:25]}_{secrets.token_hex(3)}"
                     account = await Account.create(
                         email=email,
-                        username=email.split("@")[0],
+                        username=username,
                         password="",
                         oauth_id=oauth_id,
                         verified=True,
@@ -348,4 +358,6 @@ def initialize_oauth(app: Sanic) -> None:
                 del request.ctx.oauth["is_refresh"]
                 oauth_encode(response, request.ctx.oauth)
             elif request.ctx.oauth.get("revoked"):
-                response.delete_cookie(f"{config.SESSION_PREFIX}_oauth")
+                response.delete_cookie(
+                    f"{config.SESSION_PREFIX}_oauth", domain=config.SESSION_DOMAIN
+                )

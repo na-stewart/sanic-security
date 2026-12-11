@@ -50,15 +50,16 @@ async def create_api_key(
     The key is only ever available here, as it is hashed before being stored, so it must be relayed to the user
     immediately.
 
-    The permissions of a key with an account can only narrow what that account's roles already permit. The permissions
-    of an anonymous key are granted outright as there is no account to limit them, so never pass permissions to an
+    A key is only permitted what it was created with, and a key created without permissions is permitted nothing.
+    The permissions of a key with an account must also be granted by that account's roles. The permissions of an
+    anonymous key are granted outright as there is no account to limit them, so never pass permissions to an
     anonymous key that the client creating it has not been authorized for.
 
     Args:
         request (Request): Sanic request parameter.
         account (Account): The account the key authenticates as, typically the bearer of the client's authentication session. The key is anonymous if none.
         name (str): Label used to distinguish the key, such as the application or device utilizing it.
-        *permissions (Tuple[str, ...]): What the key can authorize, must be in wildcard format. A key with an account is permitted everything the account is if none are provided, an anonymous key is permitted nothing.
+        *permissions (Tuple[str, ...]): What the key can authorize, must be in wildcard format. The key is permitted nothing if none are provided.
         expiration (int): The amount of seconds till key expiration, overrides config.API_KEY_EXPIRATION. Setting to 0 will disable expiration.
 
     Returns:
@@ -185,11 +186,10 @@ async def check_api_key_permissions(
     """
     Authenticates client's API key and determines if it has sufficient permissions for an action.
 
-    A permission must be granted by the roles of the account the key belongs to, and by the key itself if the key
-    was created with permissions. A key can therefor never authorize more than its account can.
+    A permission must be granted by the key itself, and by the roles of the account the key belongs to. A key can
+    therefor never authorize more than its account can, and a key created without permissions authorizes nothing.
 
-    An anonymous key has no account, so a permission only has to be granted by the key itself. An anonymous key
-    created without permissions authorizes nothing.
+    An anonymous key has no account, so a permission only has to be granted by the key itself.
 
     Args:
         request (Request): Sanic request parameter.
@@ -225,13 +225,9 @@ async def check_api_key_permissions(
         )
 
     for required_permission in required_permissions:
-        if api_key.anonymous:
-            permitted = granted(key_permissions, required_permission)
-        else:
-            permitted = granted(account_permissions, required_permission) and (
-                not key_permissions or granted(key_permissions, required_permission)
-            )
-        if permitted:
+        if granted(key_permissions, required_permission) and (
+            api_key.anonymous or granted(account_permissions, required_permission)
+        ):
             return api_key
     logger.warning(
         f"Client {get_ip(request)} with API key {api_key.id} attempted an unauthorized action."

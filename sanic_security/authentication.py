@@ -415,5 +415,6 @@ def initialize_security(app: Sanic, create_root: bool = False) -> None:
                 request.ctx.session.encode(response)
             elif not request.ctx.session.active:
                 response.delete_cookie(
-                    f"{config.SESSION_PREFIX}_{request.ctx.session.__class__.__name__[:7].lower()}"
+                    f"{config.SESSION_PREFIX}_{request.ctx.session.__class__.__name__[:7].lower()}",
+                    domain=config.SESSION_DOMAIN,
                 )
