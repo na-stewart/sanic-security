@@ -327,6 +327,41 @@ async def on_logout(request):
     return response
 ```
 
+* Change Password
+
+Requires the current password. Every other authentication session of the account is logged out.
+
+| Key                  | Value        |
+|----------------------|--------------|
+| **current_password** | Examp!epass1 |
+| **password**         | N3w!Passw0rd |
+
+```python
+@app.post("api/security/password")
+@requires_authentication
+async def on_change_password(request):
+    account = await change_password(request, request.ctx.session.bearer)
+    return json("Password changed.", account.json)
+```
+
+* Reset Password (with two-step verification)
+
+Does not require the current password, so the client must be verified beforehand. Every authentication session of the 
+account is logged out and the account is unlocked if it was frozen by failed logins.
+
+| Key          | Value        |
+|--------------|--------------|
+| **code**     | T2I58I       |
+| **password** | N3w!Passw0rd |
+
+```python
+@app.post("api/security/password/reset")
+@requires_two_step_verification("forgot-pass")
+async def on_reset_password(request):
+    account = await reset_password(request, request.ctx.session.bearer)
+    return json("Password reset.", account.json)
+```
+
 * Authenticate
 
 ```python
@@ -645,7 +680,7 @@ async def on_revoke_api_key(request):
 
 * Set the `TEST_DATABASE_URL` configuration value.
 
-* Make sure the test Sanic instance (`test/server.py`) is running on your machine.
+* Make sure the test Sanic instance (`test/__init__.py`) is running on your machine.
 
 * Run the test client (`test/tests.py`) for results.
 
