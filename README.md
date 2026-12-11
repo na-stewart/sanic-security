@@ -72,8 +72,8 @@ pip3 install sanic-security[crypto]
 
 * Install the Sanic Security package with the [httpx-oauth](https://github.com/frankie567/httpx-oauth) dependency included.
 
-If you're planning on utilizing OAuth, you will need to install the `httpx-oauth` library. This can be installed explicitly, or 
-as an extra requirement.
+If you're planning on utilizing OAuth, you will need to install the `httpx-oauth` library, as well as the `cryptography` 
+library which is used to encrypt access tokens. These can be installed explicitly, or as an extra requirement.
 
 ```shell
 pip3 install sanic-security[oauth]
@@ -105,7 +105,7 @@ You can load environment variables with a different prefix via `security_config.
 
 | Key                                   | Value                        | Description                                                                                                                       |
 |---------------------------------------|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
-| **SECRET**                            | This is a big secret. Shhhhh | The secret used for generating and signing JWTs. This should be a string unique to your application. Keep it safe.                |
+| **SECRET**                            | This is a big secret. Shhhhh | The secret used for generating and signing JWTs. Must be changed to a string unique to your application. Keep it safe.            |
 | **PUBLIC_SECRET**                     | None                         | The secret used for verifying and decoding JWTs and can be publicly shared. This should be a string unique to your application.   |
 | **OAUTH_CLIENT**                      | None                         | The client ID provided by the OAuth provider, this is used to identify the application making the OAuth request.                  |
 | **OAUTH_SECRET**                      | None                         | The client secret provided by the OAuth provider, this is used in conjunction with the client ID to authenticate the application. |
@@ -126,7 +126,10 @@ You can load environment variables with a different prefix via `security_config.
 | **IP_RECOGNITION**                    | True                         | Client will be logged out if ip address is unrecognized.                                                                          |
 | **API_KEY_PREFIX**                    | sk                           | Prefix attached to the beginning of API keys, making them identifiable to users and secret scanners.                              |
 | **API_KEY_HEADER**                    | X-API-Key                    | The header API keys are retrieved from when not provided as a bearer token via the authorization header.                          |
-| **API_KEY_EXPIRATION**                | 0                            | The amount of seconds till API key expiration on creation. Setting to 0 will disable expiration.                                  |
+| **API_KEY_EXPIRATION**                | 7776000                      | The amount of seconds till API key expiration on creation. Setting to 0 will disable expiration.                                  |
+| **PASSWORD_MIN_LENGTH**               | 8                            | The minimum amount of characters a password must contain.                                                                         |
+| **MAX_LOGIN_ATTEMPTS**                | 5                            | The amount of consecutive failed logins allowed before an account is temporarily locked. Setting to 0 will disable locking.       |
+| **LOGIN_LOCKOUT_EXPIRATION**          | 300                          | The amount of seconds an account is locked for once the maximum amount of failed logins is reached.                               |
 | **INITIAL_ADMIN_EMAIL**               | admin@example.com            | Email used when creating the initial admin account.                                                                               |
 | **INITIAL_ADMIN_PASSWORD**            | admin123                     | Password used when creating the initial admin account.                                                                            |
 | **SMTP_HOSTNAME**                     | smtp.example.com             | The hostname of the SMTP server used for sending emails.                                                                          |
@@ -164,12 +167,12 @@ ID and secret should be stored and referenced via configuration.
 
 ```python
 discord_oauth = DiscordOAuth2(
-    "1325594509043830895",
-    "WNMYbkDJjGlC0ej60qM-50tC9mMy0EXa",
+    security_config.OAUTH_CLIENT,
+    security_config.OAUTH_SECRET,
 )
 google_oauth = GoogleOAuth2(
-    "480512993828-e2e9tqtl2b8or62hc4l7hpoh478s3ni1.apps.googleusercontent.com",
-    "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",
+    "<your-client-id>.apps.googleusercontent.com",
+    "<your-client-secret>",
 )
 ```
 
@@ -178,11 +181,8 @@ google_oauth = GoogleOAuth2(
 ```python
 @app.route("api/security/oauth", methods=["GET", "POST"])
 async def on_oauth_request(request):
-    return redirect(
-        await google_oauth.get_authorization_url(
-            "http://localhost:8000/api/security/oauth/callback",
-            scope=google_oauth.base_scopes,
-        )
+    return await oauth_redirect(
+        google_oauth, "http://localhost:8000/api/security/oauth/callback"
     )
 ```
 
@@ -194,10 +194,7 @@ async def on_oauth_callback(request):
     token_info, authentication_session = await oauth_callback(
         request, google_oauth, "http://localhost:8000/api/security/oauth/callback"
     )
-    response = json(
-        "Authorization successful.",
-        {"token_info": token_info, "auth_session": authentication_session.json},
-    )
+    response = json("Authorization successful.", authentication_session.json)
     oauth_encode(response, token_info)
     authentication_session.encode(response)
     return response
@@ -206,25 +203,21 @@ async def on_oauth_callback(request):
 * Get access token 
 
 ```python
-@app.get("api/security/oauth/token")
-async def on_oauth_token(request):
-    token_info = await decode_oauth(request, google_oauth)
-    return json(
-        "Access token retrieved.",
-        token_info,
-    )
+@app.get("api/security/oauth/profile")
+async def on_oauth_profile(request):
+    token_info = await oauth_decode(request, google_oauth)
+    oauth_id, email = await google_oauth.get_id_email(token_info["access_token"])
+    return json("Profile retrieved.", {"id": oauth_id, "email": email})
 ```
 
 * Requires access token (This method is not called directly and instead used as a decorator)
 
 ```python
-@app.get("api/security/oauth/token")
+@app.get("api/security/oauth/profile")
 @requires_oauth(google_oauth)
-async def on_oauth_token(request):
-    return json(
-        "Access token retrieved.",
-        request.ctx.oauth,
-    )
+async def on_oauth_profile(request):
+    oauth_id, email = await google_oauth.get_id_email(request.ctx.oauth["access_token"])
+    return json("Profile retrieved.", {"id": oauth_id, "email": email})
 ```
 
 ## Authentication
@@ -339,13 +332,8 @@ async def on_anonymous_login(request):
 @app.post("api/security/logout")
 async def on_logout(request):
     authentication_session = await logout(request)
-    token_info = await oauth_revoke(
-        request, google_oauth
-    )  # Remove if not utilizing OAuth
-    response = json(
-        "Logout successful!",
-        {"token_info": token_info, "auth_session": authentication_session.json},
-    )
+    await oauth_revoke(request, google_oauth)  # Remove if not utilizing OAuth
+    response = json("Logout successful!", authentication_session.json)
     return response
 ```
 
@@ -667,8 +655,6 @@ async def on_revoke_api_key(request):
     )
     return json("API key revoked.", api_key.json)
 ```
-
-Pass `None` in place of the account to revoke an anonymous key.
 
 ## Testing
 

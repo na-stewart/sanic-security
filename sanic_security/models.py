@@ -1,4 +1,5 @@
 import base64
+import binascii
 import datetime
 import hashlib
 import hmac
@@ -9,7 +10,7 @@ import uuid
 from typing import Union
 
 import jwt
-from jwt import DecodeError
+from jwt import InvalidTokenError
 from sanic.request import Request
 from sanic.response import HTTPResponse
 from tortoise import fields, Model
@@ -116,6 +117,8 @@ class Account(BaseModel):
         oauth_id (str): Identifier associated with an OAuth authorization flow.
         disabled (bool): Renders the account unusable but available.
         verified (bool): Renders the account unusable until verified via two-step verification or other method.
+        login_attempts (int): The amount of consecutive failed logins since the last successful login or lock.
+        locked_until (datetime): Date and time until which the account cannot be logged into due to failed logins.
         roles (ManyToManyRelation[Role]): Roles associated with this account.
     """
 
@@ -142,6 +145,8 @@ class Account(BaseModel):
     oauth_id: str = fields.CharField(unique=True, null=True, max_length=255)
     disabled: bool = fields.BooleanField(default=False)
     verified: bool = fields.BooleanField(default=False)
+    login_attempts: int = fields.IntField(default=0)
+    locked_until: datetime.datetime = fields.DatetimeField(null=True)
     roles: fields.ManyToManyRelation["Role"] = fields.ManyToManyField(
         "models.Role", through="account_role"
     )
@@ -161,6 +166,40 @@ class Account(BaseModel):
             raise UnverifiedError
         elif self.disabled:
             raise DisabledError
+
+    @property
+    def locked(self) -> bool:
+        """
+        Determines if the account cannot currently be logged into due to failed logins.
+
+        Returns:
+            locked
+        """
+        return bool(self.locked_until) and not is_expired(self.locked_until)
+
+    async def record_failed_login(self) -> None:
+        """
+        Counts a failed login and locks the account for config.LOGIN_LOCKOUT_EXPIRATION seconds once
+        config.MAX_LOGIN_ATTEMPTS is reached.
+        """
+        if config.MAX_LOGIN_ATTEMPTS <= 0:
+            return
+        # Incremented in the database so that concurrent attempts cannot slip past the limit.
+        await Account.filter(id=self.id).update(login_attempts=F("login_attempts") + 1)
+        await self.refresh_from_db(fields=["login_attempts"])
+        if self.login_attempts >= config.MAX_LOGIN_ATTEMPTS:
+            self.login_attempts = 0
+            self.locked_until = get_expiration_date(config.LOGIN_LOCKOUT_EXPIRATION)
+            await Account.filter(id=self.id).update(
+                login_attempts=0, locked_until=self.locked_until
+            )
+
+    async def record_successful_login(self) -> None:
+        """Clears failed logins."""
+        if self.login_attempts or self.locked_until:
+            self.login_attempts = 0
+            self.locked_until = None
+            await Account.filter(id=self.id).update(login_attempts=0, locked_until=None)
 
     async def disable(self):
         """
@@ -262,21 +301,23 @@ class Account(BaseModel):
 
         Raises:
             NotFoundError
+            CredentialsError
         """
-        if request.headers.get("Authorization"):
-            authorization_type, credentials = request.headers.get(
-                "Authorization"
-            ).split()
-            if authorization_type == "Basic":
-                email_or_username, password = (
-                    base64.b64decode(credentials).decode().split(":")
-                )
-                account = await Account.get_via_credential(email_or_username)
-                return account, password
-            else:
-                raise CredentialsError("Invalid authorization type.")
-        else:
+        authorization = request.headers.get("Authorization")
+        if not authorization:
             raise CredentialsError("Authorization header not provided.")
+        authorization = authorization.split(None, 1)
+        if len(authorization) != 2 or authorization[0].lower() != "basic":
+            raise CredentialsError("Invalid authorization type.")
+        try:
+            # Only the first colon separates the credentials as passwords may contain them.
+            email_or_username, password = (
+                base64.b64decode(authorization[1], validate=True).decode().split(":", 1)
+            )
+        except (binascii.Error, ValueError):
+            raise CredentialsError("Authorization header is malformed.")
+        account = await Account.get_via_credential(email_or_username)
+        return account, password
 
     @staticmethod
     async def get_via_phone(phone: str):
@@ -311,7 +352,7 @@ class Session(BaseModel):
 
     expiration_date: datetime.datetime = fields.DatetimeField(null=True)
     active: bool = fields.BooleanField(default=True)
-    ip: str = fields.CharField(max_length=16)
+    ip: str = fields.CharField(max_length=45)
     bearer: fields.ForeignKeyRelation["Account"] = fields.ForeignKeyField(
         "models.Account", null=True
     )
@@ -460,9 +501,9 @@ class Session(BaseModel):
                 return jwt.decode(
                     cookie,
                     config.PUBLIC_SECRET or config.SECRET,
-                    config.SESSION_ENCODING_ALGORITHM,
+                    algorithms=[config.SESSION_ENCODING_ALGORITHM],
                 )
-        except DecodeError as e:
+        except InvalidTokenError as e:
             raise JWTDecodeError(str(e))
 
     @classmethod
@@ -498,6 +539,8 @@ class Session(BaseModel):
             request.ctx.session = decoded_session
         except DoesNotExist:
             raise NotFoundError("Session could not be found.")
+        except (KeyError, TypeError):
+            raise JWTDecodeError("Session token is missing its identifier.")
         return decoded_session
 
     class Meta:
@@ -824,7 +867,7 @@ class ApiKey(BaseModel):
             "permissions": self.permissions,
             "expiration_date": str(self.expiration_date),
             "last_used": str(self.last_used),
-            "bearer": self.bearer_id,
+            "bearer": self.bearer.id,
             "active": self.active,
         }
 
@@ -836,12 +879,12 @@ class ApiKey(BaseModel):
         Returns:
             anonymous
         """
-        return self.bearer_id is None
+        return self.bearer is None
 
     @staticmethod
     def hash(key: str) -> str:
         """
-        Hashes a key for storage and lookup using a server-side secret.
+        Hashes a key for storage and lookup. Keys are long and random, so unlike passwords a fast hash is sufficient.
 
         Args:
             key (str): Key being hashed.
@@ -849,9 +892,7 @@ class ApiKey(BaseModel):
         Returns:
             key_hash
         """
-        return hmac.new(
-            config.SECRET.encode(), key.encode(), hashlib.sha256
-        ).hexdigest()
+        return hashlib.sha256(key.encode()).hexdigest()
 
     @classmethod
     async def new(

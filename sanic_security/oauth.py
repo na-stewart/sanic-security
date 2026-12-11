@@ -1,8 +1,14 @@
+import base64
 import functools
+import hashlib
+import hmac
+import json
+import secrets
 import time
 from contextlib import suppress
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from httpx_oauth.exceptions import GetIdEmailError
 from httpx_oauth.oauth2 import (
     BaseOAuth2,
@@ -11,8 +17,8 @@ from httpx_oauth.oauth2 import (
     RevokeTokenNotSupportedError,
     GetAccessTokenError,
 )
-from jwt import DecodeError
-from sanic import Request, HTTPResponse, Sanic
+from jwt import InvalidTokenError
+from sanic import Request, HTTPResponse, Sanic, redirect
 from sanic.log import logger
 from tortoise.exceptions import IntegrityError, DoesNotExist
 
@@ -47,12 +53,81 @@ SOFTWARE.
 """
 
 
+async def oauth_redirect(
+    client: BaseOAuth2,
+    redirect_uri: str = None,
+    scope: list[str] = None,
+    **kwargs,
+) -> HTTPResponse:
+    """
+    Redirects the user to the OAuth provider for authorization. A random state is sent with the user and stored
+    in a cookie, which the callback requires to match. This proves the authorization being completed was started
+    by the same browser, without it an attacker could have a victim unknowingly log into the attacker's account.
+
+    Args:
+        client (BaseOAuth2): OAuth provider.
+        redirect_uri (str): The URL the user is redirected to after authorization, defaults to config.OAUTH_REDIRECT.
+        scope (list[str]): The scopes being requested, defaults to the base scopes of the provider.
+        **kwargs: Extra arguments passed to the provider when retrieving the authorization URL, such as code_challenge.
+
+    Returns:
+        redirect_response
+    """
+    state = secrets.token_urlsafe(32)
+    response = redirect(
+        await client.get_authorization_url(
+            redirect_uri or config.OAUTH_REDIRECT,
+            state=state,
+            scope=scope or client.base_scopes,
+            **kwargs,
+        )
+    )
+    response.cookies.add_cookie(
+        f"{config.SESSION_PREFIX}_oauth_state",
+        state,
+        httponly=True,
+        # Must be sent when the provider redirects the user back, which a strict cookie would not be.
+        samesite="Lax",
+        secure=config.SESSION_SECURE,
+        domain=config.SESSION_DOMAIN,
+        max_age=600,
+    )
+    return response
+
+
+def verify_oauth_state(request: Request) -> None:
+    """
+    Determines if the state returned by the OAuth provider matches the state stored when the user was redirected.
+
+    Args:
+        request (Request): Sanic request parameter.
+
+    Raises:
+        OAuthError
+    """
+    expected_state = request.cookies.get(f"{config.SESSION_PREFIX}_oauth_state")
+    state = request.args.get("state")
+    request.ctx.oauth_state_used = True
+    if (
+        not expected_state
+        or not state
+        or not hmac.compare_digest(expected_state.encode(), state.encode())
+    ):
+        logger.warning(
+            f"Client {get_ip(request)} completed an OAuth flow with a missing or mismatched state."
+        )
+        raise OAuthError(
+            "OAuth state is missing or does not match, restart the authorization flow."
+        )
+
+
 async def oauth_callback(
     request: Request,
     client: BaseOAuth2,
     redirect_uri: str = config.OAUTH_REDIRECT,
     code_verifier: str = None,
     link: bool = True,
+    verify_state: bool = True,
 ) -> tuple[dict, AuthenticationSession]:
     """
     Requests an access token using the authorization code obtained after the user has authorized the application.
@@ -64,6 +139,7 @@ async def oauth_callback(
         redirect_uri (str): The URL where the user was redirected after authorization.
         code_verifier (str): Optional code verifier used in the [PKCE](https://datatracker.ietf.org/doc/html/rfc7636)) flow.
         link (bool): Determines if client is logged into account on OAuth flow completion.
+        verify_state (bool): Requires the state stored by oauth_redirect to match. Only disable if the state is verified elsewhere.
 
     Raises:
         CredentialsError
@@ -72,6 +148,8 @@ async def oauth_callback(
     Returns:
         token_info, authentication_session
     """
+    if verify_state:
+        verify_oauth_state(request)
     try:
         token_info = await client.get_access_token(
             request.args.get("code"),
@@ -82,17 +160,29 @@ async def oauth_callback(
             token_info["expires_at"] = time.time() + token_info["expires_in"]
         authentication_session = None
         if link:
-            oauth_id, email = await client.get_id_email(token_info["access_token"])
+            provider_id, email = await client.get_id_email(token_info["access_token"])
+            # Identifiers are only unique to the provider issuing them, so the provider is stored alongside.
+            oauth_id = f"{client.name}:{provider_id}"
             try:
                 account = await Account.get(oauth_id=oauth_id)
             except DoesNotExist:
-                account = await Account.create(
-                    email=email,
-                    username=email.split("@")[0],
-                    password="",
-                    oauth_id=oauth_id,
-                    verified=True,
+                # Accounts linked before providers were stored are claimed by the first provider logged in with.
+                account = (
+                    await Account.filter(oauth_id=provider_id).first()
+                    if ":" not in str(provider_id)
+                    else None
                 )
+                if account:
+                    account.oauth_id = oauth_id
+                    await account.save(update_fields=["oauth_id"])
+                else:
+                    account = await Account.create(
+                        email=email,
+                        username=email.split("@")[0],
+                        password="",
+                        oauth_id=oauth_id,
+                        verified=True,
+                    )
             authentication_session = await AuthenticationSession.new(request, account)
         logger.info(
             f"Client {get_ip(request)} has logged in via {client.__class__.__name__} with authentication session {authentication_session.id if link else None}."
@@ -109,23 +199,34 @@ async def oauth_callback(
         raise OAuthError(f"Failed to retrieve id and email: {e.response.text}")
 
 
+def get_oauth_cipher() -> Fernet:
+    """
+    Cipher used to encrypt token info, keyed with a value derived from config.SECRET.
+
+    Returns:
+        cipher
+    """
+    return Fernet(
+        base64.urlsafe_b64encode(
+            hashlib.sha256(
+                b"sanic-security-oauth" + str(config.SECRET).encode()
+            ).digest()
+        )
+    )
+
+
 def oauth_encode(response: HTTPResponse, token_info: dict) -> None:
     """
-    Transforms token info into JWT and then is stored in a cookie.
+    Encrypts token info and then is stored in a cookie. Encryption prevents the access and refresh tokens from
+    being read by anything able to see the cookie, and also authenticates it.
 
     Args:
-        response (HTTPResponse): Sanic response used to store JWT into a cookie on the client.
+        response (HTTPResponse): Sanic response used to store encrypted token info into a cookie on the client.
         token_info (dict): OAuth access token.
     """
     response.cookies.add_cookie(
         f"{config.SESSION_PREFIX}_oauth",
-        str(
-            jwt.encode(
-                token_info,
-                config.SECRET,
-                config.SESSION_ENCODING_ALGORITHM,
-            ),
-        ),
+        get_oauth_cipher().encrypt(json.dumps(token_info).encode()).decode(),
         httponly=config.SESSION_HTTPONLY,
         samesite=config.SESSION_SAMESITE,
         secure=config.SESSION_SECURE,
@@ -136,7 +237,7 @@ def oauth_encode(response: HTTPResponse, token_info: dict) -> None:
 
 async def oauth_decode(request: Request, client: BaseOAuth2, refresh=True) -> dict:
     """
-    Decodes JWT from client cookie into token info.
+    Decrypts client cookie into token info.
 
     Args:
         request (Request): Sanic request parameter.
@@ -149,14 +250,18 @@ async def oauth_decode(request: Request, client: BaseOAuth2, refresh=True) -> di
     Returns:
         token_info
     """
+    cookie = request.cookies.get(f"{config.SESSION_PREFIX}_oauth")
     try:
-        token_info = jwt.decode(
-            request.cookies.get(
-                f"{config.SESSION_PREFIX}_oauth",
-            ),
-            config.PUBLIC_SECRET or config.SECRET,
-            config.SESSION_ENCODING_ALGORITHM,
-        )
+        if not cookie:
+            raise InvalidTokenError
+        try:
+            token_info = json.loads(get_oauth_cipher().decrypt(cookie.encode()))
+        except InvalidToken:
+            token_info = jwt.decode(
+                cookie,
+                config.PUBLIC_SECRET or config.SECRET,
+                algorithms=[config.SESSION_ENCODING_ALGORITHM],
+            )
         if refresh and time.time() > token_info["expires_at"]:
             token_info = await client.refresh_token(token_info.get("refresh_token"))
             token_info["is_refresh"] = True
@@ -166,8 +271,8 @@ async def oauth_decode(request: Request, client: BaseOAuth2, refresh=True) -> di
         return token_info
     except RefreshTokenError as e:
         raise OAuthError(f"Failed to refresh access token: {e.response.text}")
-    except DecodeError:
-        raise OAuthError(f"Access token invalid, not provided, or expired.", 400)
+    except (InvalidTokenError, KeyError):
+        raise OAuthError("Access token invalid, not provided, or expired.", 400)
 
 
 async def oauth_revoke(request: Request, client: BaseOAuth2) -> dict:
@@ -196,7 +301,7 @@ async def oauth_revoke(request: Request, client: BaseOAuth2) -> dict:
 
 def requires_oauth(client: BaseOAuth2):
     """
-    Decodes JWT token from client cookie into an access token.
+    Decrypts client cookie into an access token.
 
     Args:
         client (BaseOAuth2): OAuth provider.
@@ -234,6 +339,10 @@ def initialize_oauth(app: Sanic) -> None:
 
     @app.on_response
     async def session_middleware(request, response):
+        if getattr(request.ctx, "oauth_state_used", False):
+            response.delete_cookie(
+                f"{config.SESSION_PREFIX}_oauth_state", domain=config.SESSION_DOMAIN
+            )
         if hasattr(request.ctx, "oauth"):
             if request.ctx.oauth.get("is_refresh"):
                 del request.ctx.oauth["is_refresh"]

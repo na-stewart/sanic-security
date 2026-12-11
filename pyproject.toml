@@ -23,7 +23,7 @@ keywords = ["security", "authentication", "authorization", "verification", "asyn
 classifiers = ["Development Status :: 5 - Production/Stable", "Intended Audience :: Developers", "Topic :: Security", "License :: OSI Approved :: MIT License", "Programming Language :: Python"]
 
 [project.optional-dependencies]
-oauth= ["httpx-oauth>=0.17.0"]
+oauth= ["httpx-oauth>=0.17.0", "cryptography>=50.0.0"]
 dev = ["httpx-oauth", "black", "blacken-docs", "pdoc3", "cryptography"]
 crypto = ["cryptography>=50.0.0"]
 

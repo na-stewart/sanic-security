@@ -1,6 +1,7 @@
 import functools
 import re
 import warnings
+from contextlib import suppress
 
 from argon2.exceptions import VerificationError, InvalidHashError
 from sanic import Sanic
@@ -15,6 +16,8 @@ from sanic_security.exceptions import (
     ExpiredError,
     AuditWarning,
     ChallengeError,
+    NotFoundError,
+    JWTDecodeError,
 )
 from sanic_security.models import Account, AuthenticationSession, Role, TwoStepSession
 from sanic_security.utils import get_ip, password_hasher
@@ -59,6 +62,8 @@ async def register(
     Raises:
         CredentialsError
     """
+    if not request.form.get("email"):
+        raise CredentialsError("Invalid email or phone number.")
     try:
         account = await Account.create(
             email=request.form.get("email").lower(),
@@ -107,35 +112,61 @@ async def login(
 
     Raises:
         CredentialsError
-        NotFoundError
         DeletedError
         UnverifiedError
         DisabledError
     """
-    if not email:
-        account, password = await Account.get_via_header(request)
-    elif not password:
-        raise CredentialsError("Password parameter is empty.")
-    else:
-        account = await Account.get_via_credential(email)
+    try:
+        if not email:
+            account, password = await Account.get_via_header(request)
+        elif not password:
+            raise CredentialsError("Password parameter is empty.")
+        else:
+            account = await Account.get_via_credential(email)
+    except NotFoundError:
+        with suppress(VerificationError, InvalidHashError):
+            password_hasher.verify(get_decoy_hash(), "decoy")
+        logger.warning(
+            f"Client {get_ip(request)} has failed to log into an account that does not exist."
+        )
+        raise CredentialsError("Incorrect email or password.", 401)
+    if account.locked:
+        logger.warning(
+            f"Client {get_ip(request)} attempted to log into locked account {account.id}."
+        )
+        raise CredentialsError("Too many failed login attempts, try again later.", 429)
     try:
         password_hasher.verify(account.password, password)
-        if password_hasher.check_needs_rehash(account.password):
-            account.password = password_hasher.hash(password)
-            await account.save(update_fields=["password"])
-        account.validate()
-        authentication_session = await AuthenticationSession.new(
-            request, account, requires_second_factor=require_second_factor
-        )
-        logger.info(
-            f"Client {get_ip(request)} has logged in with authentication session {authentication_session.id}."
-        )
-        return authentication_session
     except (VerificationError, InvalidHashError):
+        await account.record_failed_login()
         logger.warning(
             f"Client {get_ip(request)} has failed to log into account {account.id}."
         )
-        raise CredentialsError("Incorrect password.", 401)
+        raise CredentialsError("Incorrect email or password.", 401)
+    await account.record_successful_login()
+    if password_hasher.check_needs_rehash(account.password):
+        account.password = password_hasher.hash(password)
+        await account.save(update_fields=["password"])
+    account.validate()
+    authentication_session = await AuthenticationSession.new(
+        request, account, requires_second_factor=require_second_factor
+    )
+    logger.info(
+        f"Client {get_ip(request)} has logged in with authentication session {authentication_session.id}."
+    )
+    return authentication_session
+
+
+@functools.lru_cache(maxsize=1)
+def get_decoy_hash() -> str:
+    """
+    A hash verified against when logging into an account that does not exist, so the attempt takes as long as one
+    made against an account that does.
+
+    Returns:
+        decoy_hash
+    """
+    return password_hasher.hash("decoy-password")
 
 
 async def logout(request: Request) -> AuthenticationSession:
@@ -223,9 +254,11 @@ async def authenticate(request: Request) -> AuthenticationSession:
     """
 
     authentication_jwt = AuthenticationSession.decode_raw(request)
+    if "id" not in authentication_jwt:
+        raise JWTDecodeError("Session token is missing its identifier.")
     if config.IP_RECOGNITION:
         if not await AuthenticationSession.filter(
-            bearer=authentication_jwt["bearer"],
+            bearer=authentication_jwt.get("bearer"),
             active=True,
             deleted=False,
             ip=get_ip(request),
@@ -299,9 +332,14 @@ def validate_password(password: str) -> str:
     Raises:
         CredentialsError
     """
-    if not re.search(r"^(?=.*[A-Z])(?=.*\d)(?=.*[@#$%^&+=!]).*$", password):
+    if (
+        not password
+        or len(password) < config.PASSWORD_MIN_LENGTH
+        or not re.search(r"^(?=.*[A-Z])(?=.*\d)(?=.*[@#$%^&+=!]).*$", password)
+    ):
         raise CredentialsError(
-            "Password must contain one capital letter, one number, and one special character",
+            f"Password must be at least {config.PASSWORD_MIN_LENGTH} characters long and contain one capital "
+            "letter, one number, and one special character.",
             400,
         )
     return password
@@ -319,7 +357,7 @@ def initialize_security(app: Sanic, create_root: bool = False) -> None:
     @app.listener("before_server_start")
     async def audit_configuration(app, loop):
         if config.SECRET == DEFAULT_CONFIG["SECRET"]:
-            warnings.warn("Secret should be changed from default.", AuditWarning, 2)
+            raise ValueError("Secret must be changed from default.")
         if not config.SESSION_HTTPONLY:
             warnings.warn("HttpOnly should be enabled.", AuditWarning, 2)
         if not config.SESSION_SECURE:

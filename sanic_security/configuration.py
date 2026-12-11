@@ -50,7 +50,10 @@ DEFAULT_CONFIG = {
     "IP_RECOGNITION": True,
     "API_KEY_PREFIX": "sk",
     "API_KEY_HEADER": "X-API-Key",
-    "API_KEY_EXPIRATION": 0,
+    "API_KEY_EXPIRATION": 7776000,
+    "PASSWORD_MIN_LENGTH": 8,
+    "MAX_LOGIN_ATTEMPTS": 5,
+    "LOGIN_LOCKOUT_EXPIRATION": 300,
     "SMTP_HOSTNAME": "smtp.example.com",
     "SMTP_PORT": 587,
     "SMTP_USERNAME": None,
@@ -90,6 +93,9 @@ class Config(SimpleNamespace):
         API_KEY_PREFIX (str): Prefix attached to the beginning of API keys, making them identifiable to users and secret scanners.
         API_KEY_HEADER (str): The header API keys are retrieved from when not provided as a bearer token via the authorization header.
         API_KEY_EXPIRATION (int): The amount of seconds till API key expiration on creation. Setting to 0 will disable expiration.
+        PASSWORD_MIN_LENGTH (int): The minimum amount of characters a password must contain.
+        MAX_LOGIN_ATTEMPTS (int): The amount of consecutive failed logins allowed before an account is temporarily locked. Setting to 0 will disable locking.
+        LOGIN_LOCKOUT_EXPIRATION (int): The amount of seconds an account is locked for once the maximum amount of failed logins is reached.
         INITIAL_ADMIN_EMAIL (str): Email used when creating the initial admin account.
         INITIAL_ADMIN_PASSWORD (str): Password used when creating the initial admin account.
         SMTP_HOSTNAME (str): The hostname of the SMTP server used for sending emails.
@@ -125,6 +131,9 @@ class Config(SimpleNamespace):
     API_KEY_PREFIX: str
     API_KEY_HEADER: str
     API_KEY_EXPIRATION: int
+    PASSWORD_MIN_LENGTH: int
+    MAX_LOGIN_ATTEMPTS: int
+    LOGIN_LOCKOUT_EXPIRATION: int
     INITIAL_ADMIN_EMAIL: str
     INITIAL_ADMIN_PASSWORD: str
     SMTP_HOSTNAME: str

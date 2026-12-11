@@ -2,7 +2,7 @@ import datetime
 import traceback
 
 from httpx_oauth.clients.google import GoogleOAuth2
-from sanic import Sanic, text, raw, redirect
+from sanic import Sanic, text, raw
 from tortoise.contrib.sanic import register_tortoise
 
 from sanic_security.authentication import (
@@ -34,6 +34,7 @@ from sanic_security.models import (
 )
 from sanic_security.oauth import (
     oauth_encode,
+    oauth_redirect,
     initialize_oauth,
     oauth_callback,
     oauth_decode,
@@ -387,11 +388,8 @@ async def on_account_creation(request):
 @app.route("api/test/oauth", methods=["GET", "POST"])
 async def on_oauth_request(request):
     """OAuth request."""
-    return redirect(
-        await google_oauth.get_authorization_url(
-            "http://localhost:8000/api/test/oauth/callback",
-            scope=google_oauth.base_scopes,
-        )
+    return await oauth_redirect(
+        google_oauth, "http://localhost:8000/api/test/oauth/callback"
     )
 
 

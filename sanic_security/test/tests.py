@@ -98,6 +98,26 @@ class RegistrationTest(TestCase):
         assert (
             too_many_characters_registration_response.status_code == 400
         ), too_many_characters_registration_response.text
+        for weak_password in ("A1!", "longenoughbutweak", ""):
+            weak_password_registration_response = self.client.post(
+                "http://127.0.0.1:8000/api/test/auth/register",
+                data={
+                    "username": "weak_password",
+                    "email": "weak_password@register.test",
+                    "password": weak_password,
+                    "verified": True,
+                },
+            )
+            assert (
+                weak_password_registration_response.status_code == 400
+            ), weak_password_registration_response.text
+        missing_email_registration_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/register",
+            data={"username": "missing_email", "password": "Pas$word1"},
+        )
+        assert (
+            missing_email_registration_response.status_code == 400
+        ), missing_email_registration_response.text
 
     def test_registration_disabled(self):
         """Registration and login with a disabled account."""
@@ -194,9 +214,123 @@ class LoginTest(TestCase):
             "http://127.0.0.1:8000/api/test/auth/login",
             auth=("unavailable@login.test", "password"),
         )
+        # Indistinguishable from an incorrect password so that existing accounts cannot be discovered.
         assert (
-            unavailable_account_login_response.status_code == 404
-        ), unavailable_account_login_response
+            unavailable_account_login_response.status_code == 401
+        ), unavailable_account_login_response.text
+        assert (
+            unavailable_account_login_response.text
+            == incorrect_password_login_response.text
+        ), unavailable_account_login_response.text
+
+    def test_malformed_login(self):
+        """Login with malformed authorization headers is rejected rather than causing a server error."""
+        for authorization in (
+            "Basic",
+            "Bearer token",
+            "Basic !!!",
+            "Basic bm9jb2xvbg==",
+        ):
+            malformed_login_response = self.client.post(
+                "http://127.0.0.1:8000/api/test/auth/login",
+                headers={"Authorization": authorization},
+            )
+            assert (
+                malformed_login_response.status_code == 400
+            ), malformed_login_response.text
+
+    def test_login_with_colon_in_password(self):
+        """Login with a password containing the character that separates credentials."""
+        registration_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/register",
+            data={
+                "username": "colon_password",
+                "email": "colon_password@login.test",
+                "password": "Pa:s$:word1",
+                "verified": True,
+            },
+        )
+        assert registration_response.status_code == 200, registration_response.text
+        login_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/login",
+            auth=("colon_password@login.test", "Pa:s$:word1"),
+        )
+        assert login_response.status_code == 200, login_response.text
+
+    def test_login_lockout(self):
+        """Account is locked after too many failed logins, even when the correct password follows."""
+        self.client.post(
+            "http://127.0.0.1:8000/api/test/account",
+            data={"email": "lockout@login.test", "username": "lockout"},
+        )
+        for _ in range(4):
+            failed_login_response = self.client.post(
+                "http://127.0.0.1:8000/api/test/auth/login",
+                auth=("lockout@login.test", "incorrect_password"),
+            )
+            assert failed_login_response.status_code == 401, failed_login_response.text
+        login_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/login",
+            auth=("lockout@login.test", "password"),
+        )
+        assert login_response.status_code == 200, login_response.text  # Count resets.
+        for _ in range(5):
+            failed_login_response = self.client.post(
+                "http://127.0.0.1:8000/api/test/auth/login",
+                auth=("lockout@login.test", "incorrect_password"),
+            )
+            assert failed_login_response.status_code == 401, failed_login_response.text
+        locked_login_response = self.client.post(
+            "http://127.0.0.1:8000/api/test/auth/login",
+            auth=("lockout@login.test", "password"),
+        )
+        assert locked_login_response.status_code == 429, locked_login_response.text
+
+    def test_invalid_session_token(self):
+        """Session tokens that are forged, malformed, or signed with another algorithm are rejected."""
+        import jwt
+
+        for token in (
+            "not-a-token",
+            jwt.encode(
+                {"id": "forged"},
+                "a-secret-of-sufficient-length-for-hs512-signing!" * 2,
+                "HS512",
+            ),
+            jwt.encode(
+                {"id": "forged"}, "a-secret-of-sufficient-length-for-hs256!", "HS256"
+            ),
+        ):
+            with httpx.Client(cookies={"tkn_authent": token}) as forged_client:
+                authenticate_response = forged_client.post(
+                    "http://127.0.0.1:8000/api/test/auth"
+                )
+                assert (
+                    authenticate_response.status_code == 401
+                ), authenticate_response.text
+
+    def test_oauth_state(self):
+        """OAuth redirect issues a state that the callback requires before contacting the provider."""
+        redirect_response = self.client.get("http://127.0.0.1:8000/api/test/oauth")
+        assert redirect_response.status_code == 302, redirect_response.text
+        state = self.client.cookies.get("tkn_oauth_state")
+        assert state and f"state={state}" in redirect_response.headers["location"]
+        mismatched_callback_response = self.client.get(
+            "http://127.0.0.1:8000/api/test/oauth/callback",
+            params={"code": "code", "state": "mismatched"},
+        )
+        assert (
+            mismatched_callback_response.status_code == 401
+        ), mismatched_callback_response.text
+        assert "state" in mismatched_callback_response.text
+        with httpx.Client() as stateless_client:
+            stateless_callback_response = stateless_client.get(
+                "http://127.0.0.1:8000/api/test/oauth/callback",
+                params={"code": "code", "state": state},
+            )
+            assert (
+                stateless_callback_response.status_code == 401
+            ), stateless_callback_response.text
 
     def test_logout(self):
         """Logout of logged in account and attempt to authenticate."""
@@ -594,6 +728,7 @@ class ApiKeyTest(TestCase):
     def test_api_key_expiration(self):
         """Expired API key can no longer be used."""
         self.login("api_key_expire")
+        assert self.create_key()["api_key"]["expiration_date"] != "None"
         created = self.create_key(expiration=3600)
         assert created["api_key"]["expiration_date"] != "None", created
         headers = {"X-API-Key": created["key"]}
