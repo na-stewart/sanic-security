@@ -402,7 +402,7 @@ def initialize_security(app: Sanic, create_root: bool = False) -> None:
             account = await Account.create(
                 username="Root",
                 email=config.INITIAL_ADMIN_EMAIL,
-                password=password_hasher.hash(config.INITIAL_ADMIN_PASSWORD),
+                password=password_hasher.hash(validate_password(config.INITIAL_ADMIN_PASSWORD)),
                 verified=True,
             )
             await account.roles.add(role)

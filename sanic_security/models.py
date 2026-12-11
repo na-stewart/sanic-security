@@ -867,7 +867,7 @@ class ApiKey(BaseModel):
             "permissions": self.permissions,
             "expiration_date": str(self.expiration_date),
             "last_used": str(self.last_used),
-            "bearer": self.bearer.id,
+            "bearer": self.bearer_id,
             "active": self.active,
         }
 
@@ -879,7 +879,7 @@ class ApiKey(BaseModel):
         Returns:
             anonymous
         """
-        return self.bearer is None
+        return self.bearer_id is None
 
     @staticmethod
     def hash(key: str) -> str:

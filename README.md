@@ -60,20 +60,10 @@ In order to get started, please install [PyPI](https://pypi.org/) (likely includ
 pip3 install sanic-security
 ````
 
-* Install the Sanic Security package with the [cryptography](https://github.com/pyca/cryptography) dependency included.
-
-If you're planning on encoding or decoding JWTs using certain digital signature algorithms (like RSA or ECDSA which use 
-the public secret and private secret), you will need to install the `cryptography` library. This can be installed explicitly, or 
-as an extra requirement.
-
-```shell
-pip3 install sanic-security[crypto]
-````
-
 * Install the Sanic Security package with the [httpx-oauth](https://github.com/frankie567/httpx-oauth) dependency included.
 
-If you're planning on utilizing OAuth, you will need to install the `httpx-oauth` library, as well as the `cryptography` 
-library which is used to encrypt access tokens. These can be installed explicitly, or as an extra requirement.
+If you're planning on utilizing OAuth, you will need to install the `httpx-oauth` library. 
+This can be installed explicitly, or as an extra requirement.
 
 ```shell
 pip3 install sanic-security[oauth]
