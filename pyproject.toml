@@ -27,6 +27,9 @@ oauth= ["httpx-oauth>=0.17.0", "cryptography>=50.0.0"]
 dev = ["httpx-oauth", "black", "blacken-docs", "pdoc3", "cryptography"]
 crypto = ["cryptography>=50.0.0"]
 
+[tool.setuptools.packages.find]
+include = ["sanic_security"]
+
 [project.urls]
 Documentation = "https://security.na-stewart.com/"
 Repository = "https://github.com/na-stewart/sanic-security"

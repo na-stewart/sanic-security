@@ -593,7 +593,7 @@ async def on_create_api_key(request):
         request,
         request.ctx.session.bearer,
         request.form.get("name"),
-        "channels:view",  
+        "channels:view",
         "voice:*",
     )
     return json(
@@ -680,7 +680,7 @@ async def on_revoke_api_key(request):
 
 * Set the `TEST_DATABASE_URL` configuration value.
 
-* Make sure the test Sanic instance (`test/__init__.py`) is running on your machine.
+* Make sure the test Sanic instance (`test/server.py`) is running on your machine.
 
 * Run the test client (`test/tests.py`) for results.
 
