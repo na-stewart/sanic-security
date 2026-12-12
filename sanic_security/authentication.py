@@ -19,7 +19,7 @@ from sanic_security.exceptions import (
     NotFoundError,
 )
 from sanic_security.models import Account, AuthenticationSession, Role, TwoStepSession
-from sanic_security.utils import get_ip, password_hasher
+from sanic_security.utils import get_ip, password_hasher, get_decoy_hash
 
 """
 Copyright (c) 2020-present Nicholas Aidan Stewart
@@ -45,7 +45,14 @@ SOFTWARE.
 
 
 async def register(
-    request: Request, verified: bool = False, disabled: bool = False
+    request: Request,
+    verified: bool = False,
+    disabled: bool = False,
+    *,
+    email: str = None,
+    username: str = None,
+    password: str = None,
+    phone: str = None,
 ) -> Account:
     """
     Registers a new account that can be logged into.
@@ -54,6 +61,10 @@ async def register(
         request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): email, username, password, phone (including country code).
         verified (bool): Sets the verification requirement for the account being registered.
         disabled (bool): Renders the account being registered unusable until manual activation.
+        email (str): Overrides the email retrieved via the request form-data.
+        username (str): Overrides the username retrieved via the request form-data.
+        password (str): Overrides the password retrieved via the request form-data.
+        phone (str): Overrides the phone number retrieved via the request form-data.
 
     Returns:
         account
@@ -61,16 +72,17 @@ async def register(
     Raises:
         CredentialsError
     """
-    if not request.form.get("email"):
+    email = email or request.form.get("email")
+    if not email:
         raise CredentialsError("Invalid email or phone number.")
     try:
         account = await Account.create(
-            email=request.form.get("email").lower(),
-            username=request.form.get("username"),
+            email=email.lower(),
+            username=username or request.form.get("username"),
             password=password_hasher.hash(
-                validate_password(request.form.get("password"))
+                validate_password(password or request.form.get("password"))
             ),
-            phone=request.form.get("phone"),
+            phone=phone or request.form.get("phone"),
             verified=verified,
             disabled=disabled,
         )
@@ -124,7 +136,7 @@ async def login(
             account = await Account.get_via_credential(email)
     except NotFoundError:
         with suppress(VerificationError, InvalidHashError):
-            password_hasher.verify(password_hasher.hash("decoy-password"), "decoy")
+            password_hasher.verify(get_decoy_hash(), "decoy")
         logger.warning(
             f"Client {get_ip(request)} has failed to log into an account that does not exist."
         )
@@ -193,7 +205,7 @@ async def change_password(
     is deactivated other than the client's.
 
     Args:
-        request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): current_password, password.
+        request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): current-password, password.
         account (Account): The account having its password changed, typically the bearer of the client's authentication session.
         password (str): Overrides the new password retrieved via the request form-data.
         current_password (str): Overrides the current password retrieved via the request form-data.
@@ -213,7 +225,7 @@ async def change_password(
     try:
         password_hasher.verify(
             account.password,
-            current_password or request.form.get("current_password") or "",
+            current_password or request.form.get("current-password") or "",
         )
     except (VerificationError, InvalidHashError):
         # Counted as a failed login so that the current password cannot be guessed here without limit.
@@ -289,12 +301,15 @@ async def update_password(
             await authentication_session.save(update_fields=["active"])
 
 
-async def fulfill_second_factor(request: Request) -> AuthenticationSession:
+async def fulfill_second_factor(
+    request: Request, code: str = None
+) -> AuthenticationSession:
     """
     Fulfills client authentication session's second factor requirement via two-step session code.
 
     Args:
         request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): code.
+        code (str): Overrides the code retrieved via the request form-data.
 
     Raises:
         NotFoundError
@@ -315,7 +330,7 @@ async def fulfill_second_factor(request: Request) -> AuthenticationSession:
     if two_step_session.bearer_id != authentication_session.bearer_id:
         raise ChallengeError("Two-step session does not belong to this account.")
     two_step_session.validate()
-    await two_step_session.check_code(request.form.get("code"))
+    await two_step_session.check_code(code or request.form.get("code"))
     authentication_session.requires_second_factor = False
     await authentication_session.save(update_fields=["requires_second_factor"])
     logger.info(
@@ -438,7 +453,8 @@ def validate_password(password: str) -> str:
 
 def initialize_security(app: Sanic, create_root: bool = False) -> None:
     """
-    Audits configuration, creates root administrator account, and attaches session middleware.
+    Audits configuration, creates root administrator account, and attaches session middleware. The middleware also
+    handles OAuth, which does not require its dependencies to be installed unless it is utilized.
 
     Args:
         app (Sanic): Sanic application instance.
@@ -510,4 +526,19 @@ def initialize_security(app: Sanic, create_root: bool = False) -> None:
                 response.delete_cookie(
                     f"{config.SESSION_PREFIX}_{request.ctx.session.__class__.__name__[:7].lower()}",
                     domain=config.SESSION_DOMAIN,
+                )
+        if getattr(request.ctx, "oauth_state_used", False):
+            response.delete_cookie(
+                f"{config.SESSION_PREFIX}_oauth_state", domain=config.SESSION_DOMAIN
+            )
+        if hasattr(request.ctx, "oauth"):
+            if request.ctx.oauth.get("is_refresh"):
+                # Imported here as OAuth dependencies are optional, and are installed if a token was refreshed.
+                from sanic_security.oauth import oauth_encode
+
+                del request.ctx.oauth["is_refresh"]
+                oauth_encode(response, request.ctx.oauth)
+            elif request.ctx.oauth.get("revoked"):
+                response.delete_cookie(
+                    f"{config.SESSION_PREFIX}_oauth", domain=config.SESSION_DOMAIN
                 )

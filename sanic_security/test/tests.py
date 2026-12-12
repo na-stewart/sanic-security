@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest import TestCase
@@ -44,15 +45,20 @@ class TestServer:
 
     Args:
         setup (str): Python executed after the test Sanic instance is imported and before it is run, used to alter configuration.
+        application (str): Python that defines the Sanic instance being run as app, in place of the test Sanic instance.
         **environment (str): Environment variables the process is run with.
     """
 
-    def __init__(self, setup: str = "", **environment: str):
+    def __init__(self, setup: str = "", application: str = None, **environment: str):
         with socket.socket() as available:
             available.bind(("127.0.0.1", 0))
             self.port = available.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        self.setup = setup
+        # Dedented so that the Python passed in can be indented along with the code around it.
+        self.setup = textwrap.dedent(setup)
+        self.application = textwrap.dedent(
+            application or "from sanic_security.test.server import app, config"
+        )
         self.environment = environment
         self.process = None
         self.log = None
@@ -76,7 +82,7 @@ class TestServer:
                 sys.executable,
                 "-c",
                 "import os, sys, traceback\n"
-                "from sanic_security.test.server import app, config\n"
+                f"{self.application}\n"
                 "from sanic_security.configuration import DEFAULT_CONFIG\n"
                 f"{self.setup}\n"
                 "try:\n"
@@ -258,6 +264,35 @@ class RegistrationTest(TestCase):
         assert (
             missing_email_registration_response.status_code == 400
         ), missing_email_registration_response.text
+
+    def test_registration_param_overrides(self):
+        """Values passed into the registration method are used in place of those in the form."""
+        registration_response = self.client.post(
+            url("api/test/auth/register"),
+            params={
+                "email": "override@register.test",
+                "username": "override",
+                "password": "Pas$word1",
+                "phone": "6172818372",
+            },
+            data={
+                "email": "invalid_email",
+                "username": "this_username_is_too_long_to_be_registered_with",
+                "password": "weak",
+                "phone": "invalid",
+                "verified": True,
+            },
+        )
+        assert registration_response.status_code == 200, registration_response.text
+        account = data_of(registration_response)
+        assert account["email"] == "override@register.test", account
+        assert account["username"] == "override", account
+        assert account["phone"] == "6172818372", account
+        login_response = self.client.post(
+            url("api/test/auth/login"),
+            auth=("override@register.test", "Pas$word1"),
+        )
+        assert login_response.status_code == 200, login_response.text
 
     def test_registration_disabled(self):
         """Registration and login with a disabled account."""
@@ -515,11 +550,11 @@ class LoginTest(TestCase):
                 )
                 assert login_response.status_code == 200, login_response.text
             for data, status_code in (
-                ({"current_password": "incorrect", "password": "N3w!Passw0rd"}, 401),
+                ({"current-password": "incorrect", "password": "N3w!Passw0rd"}, 401),
                 ({"password": "N3w!Passw0rd"}, 401),
-                ({"current_password": "password", "password": "weak"}, 400),
-                ({"current_password": "password", "password": "password"}, 400),
-                ({"current_password": "password", "password": "N3w!Passw0rd"}, 200),
+                ({"current-password": "password", "password": "weak"}, 400),
+                ({"current-password": "password", "password": "password"}, 400),
+                ({"current-password": "password", "password": "N3w!Passw0rd"}, 200),
             ):
                 change_response = self.client.post(
                     url("api/test/auth/password"), data=data
@@ -530,7 +565,7 @@ class LoginTest(TestCase):
                 )
             unchanged_response = self.client.post(
                 url("api/test/auth/password"),
-                data={"current_password": "N3w!Passw0rd", "password": "N3w!Passw0rd"},
+                data={"current-password": "N3w!Passw0rd", "password": "N3w!Passw0rd"},
             )
             assert unchanged_response.status_code == 400, unchanged_response.text
             assert "differ" in unchanged_response.text, unchanged_response.text
@@ -549,40 +584,6 @@ class LoginTest(TestCase):
                 auth=("change@login.test", "N3w!Passw0rd"),
             )
             assert new_login_response.status_code == 200, new_login_response.text
-
-    def test_password_overrides(self):
-        """Passwords passed into the change and reset methods are used in place of those in the form."""
-        self.client.post(
-            url("api/test/account"),
-            data={"email": "override@login.test", "username": "override_password"},
-        )
-        login_response = self.client.post(
-            url("api/test/auth/login"), auth=("override@login.test", "password")
-        )
-        assert login_response.status_code == 200, login_response.text
-        change_response = self.client.post(
-            url("api/test/auth/password"),
-            params={"current_password": "password", "password": "Passed!Thr0ugh"},
-            data={"current_password": "incorrect", "password": "weak"},
-        )
-        assert change_response.status_code == 200, change_response.text
-        two_step_request_response = self.client.post(
-            url("api/test/two-step/request"), data={"email": "override@login.test"}
-        )
-        reset_response = self.client.post(
-            url("api/test/auth/password/reset"),
-            params={"password": "Passed!Thr0ugh2"},
-            data={"code": data_of(two_step_request_response), "password": "weak"},
-        )
-        assert reset_response.status_code == 200, reset_response.text
-        for password, status_code in (
-            ("Passed!Thr0ugh", 401),
-            ("Passed!Thr0ugh2", 200),
-        ):
-            login_response = self.client.post(
-                url("api/test/auth/login"), auth=("override@login.test", password)
-            )
-            assert login_response.status_code == status_code, login_response.text
 
     def test_reset_password(self):
         """Password reset after two-step verification unlocks the account and logs out every session of it."""
@@ -641,7 +642,7 @@ class LoginTest(TestCase):
             url("api/test/auth/roles"),
             data={
                 "role": "Root",
-                "permissions_required": ["perm1:create,add", "perm2:*"],
+                "permissions-required": ["perm1:create,add", "perm2:*"],
             },
         )
         assert (
@@ -888,7 +889,7 @@ class AuthorizationTest(TestCase):
             url("api/test/auth/roles"),
             data={
                 "role": "AuthTestPerms",
-                "permissions_required": "perm1:create,update, perm3:retrieve",
+                "permissions-required": "perm1:create,update, perm3:retrieve",
             },
         )
         assert (
@@ -898,7 +899,7 @@ class AuthorizationTest(TestCase):
             url("api/test/auth/roles"),
             data={
                 "role": "AuthTestPerms",
-                "permissions_required": "perm1:retrieve, perm2:delete",
+                "permissions-required": "perm1:retrieve, perm2:delete",
             },
         )
         assert (
@@ -909,7 +910,7 @@ class AuthorizationTest(TestCase):
             url("api/test/auth/roles"),
             data={
                 "role": "AuthTestPerms",
-                "permissions_required": "perm1:create,retrieve",
+                "permissions-required": "perm1:create,retrieve",
             },
         )
         assert (
@@ -919,7 +920,7 @@ class AuthorizationTest(TestCase):
             url("api/test/auth/roles"),
             data={
                 "role": "AuthTestPerms",
-                "permissions_required": "perm1:delete, perm2:create",
+                "permissions-required": "perm1:delete, perm2:create",
             },
         )
         assert (
@@ -1059,6 +1060,25 @@ class OAuthTest(TestCase):
                 url("api/test/oauth/stand-in/first/token")
             )
             assert forged_response.status_code == 400, forged_response.text
+        revoke_response = self.client.post(url("api/test/oauth/stand-in/first/revoke"))
+        assert revoke_response.status_code == 200, revoke_response.text
+        assert not self.client.cookies.get("tkn_oauth")
+
+    def test_oauth_token_refresh(self):
+        """Expired access token is refreshed and stored when retrieved."""
+        callback_response = self.authorize(
+            self.client, "first", "1010", "refresh@oauth.test|expired"
+        )
+        assert callback_response.status_code == 200, callback_response.text
+        expired_cookie = self.client.cookies.get("tkn_oauth")
+        token_response = self.client.get(url("api/test/oauth/stand-in/first/token"))
+        assert token_response.status_code == 200, token_response.text
+        refreshed_cookie = self.client.cookies.get("tkn_oauth")
+        assert refreshed_cookie and refreshed_cookie != expired_cookie
+        assert data_of(token_response)["expires_at"] > time.time()
+        token_response = self.client.get(url("api/test/oauth/stand-in/first/token"))
+        assert token_response.status_code == 200, token_response.text
+        assert self.client.cookies.get("tkn_oauth") == refreshed_cookie
 
     def test_oauth_providers(self):
         """The same identifier issued by two different providers belongs to two different accounts."""
@@ -1103,7 +1123,7 @@ class OAuthTest(TestCase):
         assert callback_response.status_code == 200, callback_response.text
         change_response = self.client.post(
             url("api/test/auth/password"),
-            data={"current_password": "", "password": "N3w!Passw0rd"},
+            data={"current-password": "", "password": "N3w!Passw0rd"},
         )
         assert change_response.status_code == 400, change_response.text
 
@@ -1222,6 +1242,39 @@ class ApiKeyTest(TestCase):
         )
         assert revoke_again_response.status_code == 403, revoke_again_response.text
 
+    def test_api_keys_revocation(self):
+        """Every API key of an account is revoked at once, leaving those of other accounts usable."""
+        self.login("api_keys_revoke")
+        headers = [{"X-API-Key": self.create_key()["key"]} for _ in range(2)]
+        with httpx.Client() as other_client:
+            other_client.post(
+                url("api/test/account"),
+                data={"email": "keys_other@apikey.test", "username": "api_keys_other"},
+            )
+            other_client.post(
+                url("api/test/auth/login"),
+                auth=("keys_other@apikey.test", "password"),
+            )
+            other_create_response = other_client.post(
+                url("api/test/key"), data={"name": "Test key"}
+            )
+            other_headers = {"X-API-Key": data_of(other_create_response)["key"]}
+        revoke_response = self.client.post(url("api/test/key/revoke/all"))
+        assert revoke_response.status_code == 200, revoke_response.text
+        assert len(data_of(revoke_response)) == 2, revoke_response.text
+        for revoked_headers in headers:
+            revoked_response = self.client.post(
+                url("api/test/key/auth"), headers=revoked_headers
+            )
+            assert revoked_response.status_code == 401, revoked_response.text
+        other_response = self.client.post(
+            url("api/test/key/auth"), headers=other_headers
+        )
+        assert other_response.status_code == 200, other_response.text
+        revoke_again_response = self.client.post(url("api/test/key/revoke/all"))
+        assert revoke_again_response.status_code == 200, revoke_again_response.text
+        assert data_of(revoke_again_response) == [], revoke_again_response.text
+
     def test_api_key_expiration(self):
         """Expired API key can no longer be used."""
         self.login("api_key_expire")
@@ -1279,7 +1332,7 @@ class ApiKeyTest(TestCase):
             return self.client.post(
                 url("api/test/key/perms"),
                 headers=headers,
-                data={"permissions_required": permissions_required},
+                data={"permissions-required": permissions_required},
             ).status_code
 
         # Key created without permissions authenticates but is permitted nothing, whatever its account is.
@@ -1323,7 +1376,7 @@ class ApiKeyTest(TestCase):
             return self.client.post(
                 url("api/test/key/perms"),
                 headers=headers,
-                data={"permissions_required": permissions_required},
+                data={"permissions-required": permissions_required},
             ).status_code
 
         assert authorize(headers, "perm1:retrieve") == 200

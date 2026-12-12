@@ -114,6 +114,31 @@ async def revoke_api_key(request: Request, account: Account, api_key_id: str) ->
     return api_key
 
 
+async def revoke_all_api_keys(request: Request, account: Account) -> list[ApiKey]:
+    """
+    Revokes every active API key belonging to an account, rendering them permanently unusable.
+
+    Args:
+        request (Request): Sanic request parameter.
+        account (Account): The account the keys must belong to, typically the bearer of the client's authentication session. Every anonymous key is revoked if none.
+
+    Returns:
+        api_keys
+    """
+    api_keys = await (
+        ApiKey.filter(bearer=account, active=True, deleted=False)
+        if account
+        else ApiKey.filter(bearer_id__isnull=True, active=True, deleted=False)
+    ).all()
+    for api_key in api_keys:
+        await api_key.revoke()
+    logger.info(
+        f"Client {get_ip(request)} has revoked {len(api_keys)} API keys "
+        f"{f'of account {account.id}' if account else 'that are anonymous'}."
+    )
+    return api_keys
+
+
 def get_api_key(request: Request) -> str:
     """
     Retrieves the API key provided by the client, either as a bearer token via the authorization header or via

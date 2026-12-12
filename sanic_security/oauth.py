@@ -1,6 +1,4 @@
-import base64
 import functools
-import hashlib
 import hmac
 import json
 import secrets
@@ -8,7 +6,7 @@ import time
 from contextlib import suppress
 
 import jwt
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from httpx_oauth.exceptions import GetIdEmailError
 from httpx_oauth.oauth2 import (
     BaseOAuth2,
@@ -18,7 +16,7 @@ from httpx_oauth.oauth2 import (
     GetAccessTokenError,
 )
 from jwt import InvalidTokenError
-from sanic import Request, HTTPResponse, Sanic, redirect
+from sanic import Request, HTTPResponse, redirect
 from sanic.log import logger
 from tortoise.exceptions import IntegrityError, DoesNotExist
 
@@ -28,7 +26,7 @@ from sanic_security.exceptions import (
     OAuthError,
 )
 from sanic_security.models import Account, AuthenticationSession
-from sanic_security.utils import get_ip
+from sanic_security.utils import get_ip, get_oauth_cipher
 
 """
 Copyright (c) 2020-present Nicholas Aidan Stewart
@@ -137,7 +135,7 @@ async def oauth_callback(
         request (Request): Sanic request parameter.
         client (BaseOAuth2): OAuth provider.
         redirect_uri (str): The URL where the user was redirected after authorization, defaults to config.OAUTH_REDIRECT.
-        code_verifier (str): Optional code verifier used in the [PKCE](https://datatracker.ietf.org/doc/html/rfc7636)) flow.
+        code_verifier (str): Optional code verifier used in the [PKCE](https://datatracker.ietf.org/doc/html/rfc7636) flow.
         link (bool): Determines if client is logged into account on OAuth flow completion.
         verify_state (bool): Requires the state stored by oauth_redirect to match. Only disable if the state is verified elsewhere.
 
@@ -206,22 +204,6 @@ async def oauth_callback(
         raise OAuthError(f"Failed to retrieve access token: {e.response.text}")
     except GetIdEmailError as e:
         raise OAuthError(f"Failed to retrieve id and email: {e.response.text}")
-
-
-def get_oauth_cipher() -> Fernet:
-    """
-    Cipher used to encrypt token info, keyed with a value derived from config.SECRET.
-
-    Returns:
-        cipher
-    """
-    return Fernet(
-        base64.urlsafe_b64encode(
-            hashlib.sha256(
-                b"sanic-security-oauth" + str(config.SECRET).encode()
-            ).digest()
-        )
-    )
 
 
 def oauth_encode(response: HTTPResponse, token_info: dict) -> None:
@@ -336,27 +318,3 @@ def requires_oauth(client: BaseOAuth2):
         return wrapper
 
     return decorator
-
-
-def initialize_oauth(app: Sanic) -> None:
-    """
-    Attaches session middleware.
-
-    Args:
-        app (Sanic): Sanic application instance.
-    """
-
-    @app.on_response
-    async def session_middleware(request, response):
-        if getattr(request.ctx, "oauth_state_used", False):
-            response.delete_cookie(
-                f"{config.SESSION_PREFIX}_oauth_state", domain=config.SESSION_DOMAIN
-            )
-        if hasattr(request.ctx, "oauth"):
-            if request.ctx.oauth.get("is_refresh"):
-                del request.ctx.oauth["is_refresh"]
-                oauth_encode(response, request.ctx.oauth)
-            elif request.ctx.oauth.get("revoked"):
-                response.delete_cookie(
-                    f"{config.SESSION_PREFIX}_oauth", domain=config.SESSION_DOMAIN
-                )

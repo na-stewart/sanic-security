@@ -129,19 +129,19 @@ You can load environment variables with a different prefix via `security_config.
 
 ## Usage
 
-Sanic Security's authentication and verification sessions are created for the user after the user logs in or requests some form of verification (two-step, captcha). 
-The session data is then encoded into a JWT and stored on a cookie on the user’s browser. The session cookie is then sent along with every subsequent request. 
-The server can then compare the session stored on the cookie against the session information stored in the database to verify  user’s identity and send a response with the corresponding state.
+Sanic Security's authentication and verification sessions are created for the user after they log in or request some form of verification (two-step, captcha). 
+Each session lives on your server and is identified by a signed cookie. The server can then compare the session stored on the cookie against the session 
+information stored in the database to verify user’s identity and send a response with the corresponding state.
 
 * Initialize Sanic Security as follows:
 ```python
 initialize_security(app)
-initialize_oauth(app)  # Remove if not utilizing OAuth
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8000, workers=1, debug=True)
 ```
 
 The tables in the below examples represent example [request form-data](https://sanicframework.org/en/guide/basics/request.html#form).
+Any value retrieved via form-data can be passed into the method as well, for example `register(request, email=email)`.
 
 ## OAuth
 
@@ -332,7 +332,7 @@ Requires the current password. Every other authentication session of the account
 
 | Key                  | Value        |
 |----------------------|--------------|
-| **current_password** | Examp!epass1 |
+| **current-password** | Examp!epass1 |
 | **password**         | N3w!Passw0rd |
 
 ```python
@@ -341,6 +341,24 @@ Requires the current password. Every other authentication session of the account
 async def on_change_password(request):
     account = await change_password(request, request.ctx.session.bearer)
     return json("Password changed.", account.json)
+```
+
+* Reset Password (with two-step verification)
+
+Does not require the current password, so the client must be verified beforehand. Every authentication session of the 
+account is logged out and the account is unlocked if it was frozen by failed logins.
+
+| Key          | Value        |
+|--------------|--------------|
+| **code**     | T2I58I       |
+| **password** | N3w!Passw0rd |
+
+```python
+@app.post("api/security/password/reset")
+@requires_two_step_verification("forgot-pass")
+async def on_reset_password(request):
+    account = await reset_password(request, request.ctx.session.bearer)
+    return json("Password reset.", account.json)
 ```
 
 * Authenticate
@@ -657,13 +675,34 @@ async def on_revoke_api_key(request):
     return json("API key revoked.", api_key.json)
 ```
 
+* Revoke All API Keys
+
+Revokes every API key of the account.
+
+```python
+@app.post("api/security/key/revoke/all")
+@requires_authentication
+async def on_revoke_api_keys(request):
+    api_keys = await revoke_all_api_keys(request, request.ctx.session.bearer)
+    return json("API keys revoked.", [api_key.json for api_key in api_keys])
+```
+
 ## Testing
 
-* Set the `TEST_DATABASE_URL` configuration value.
+* Install the development dependencies.
 
-* Make sure the test Sanic instance (`test/server.py`) is running on your machine.
+```shell
+pip3 install sanic-security[dev]
+```
 
-* Run the test client (`test/tests.py`) for results.
+* Run the test client (`test/tests.py`) for results. The test Sanic instance (`test/server.py`) is started automatically 
+with an in-memory database.
+
+```shell
+python -m unittest sanic_security.test.tests
+```
+
+* To test against a different database, set the `TEST_DATABASE_URL` configuration variable to an empty database.
 
 ## Tortoise
 

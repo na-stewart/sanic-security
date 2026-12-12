@@ -20,6 +20,7 @@ from sanic_security.authentication import (
 from sanic_security.api_keys import (
     create_api_key,
     revoke_api_key,
+    revoke_all_api_keys,
     requires_api_key,
     check_api_key_permissions,
 )
@@ -39,7 +40,6 @@ from sanic_security.models import (
 from sanic_security.oauth import (
     oauth_encode,
     oauth_redirect,
-    initialize_oauth,
     oauth_callback,
     oauth_decode,
     oauth_revoke,
@@ -89,10 +89,21 @@ class StandInOAuth2(BaseOAuth2):
         )
 
     async def get_access_token(self, code, redirect_uri, code_verifier=None):
-        return {"access_token": code, "expires_in": 3600}
+        return {
+            "access_token": code,
+            "refresh_token": code,
+            "expires_in": -1 if code.endswith("|expired") else 3600,
+        }
+
+    async def refresh_token(self, refresh_token):
+        return {
+            "access_token": refresh_token.removesuffix("|expired"),
+            "refresh_token": refresh_token,
+            "expires_in": 3600,
+        }
 
     async def get_id_email(self, token):
-        provider_id, email = token.split("|")
+        provider_id, email, *_ = token.split("|")
         return provider_id, email or None
 
 
@@ -106,11 +117,15 @@ stand_in_oauth = {name: StandInOAuth2(name) for name in ("first", "second")}
 
 @app.post("api/test/auth/register")
 async def on_register(request):
-    """Register an account with email and password."""
+    """Register an account with email and password, values in the query override those in the form."""
     account = await register(
         request,
         verified=str_to_bool(request.form.get("verified")),
         disabled=str_to_bool(request.form.get("disabled")),
+        email=request.args.get("email"),
+        username=request.args.get("username"),
+        password=request.args.get("password"),
+        phone=request.args.get("phone"),
     )
     if not account.verified:
         two_step_session = await request_two_step_verification(request, account, "2fa")
@@ -282,23 +297,16 @@ async def on_verification_attempt(request):
 @app.post("api/test/auth/password")
 @requires_authentication
 async def on_change_password(request):
-    """Change the password of the authenticated account, passwords in the query override those in the form."""
-    account = await change_password(
-        request,
-        request.ctx.session.bearer,
-        request.args.get("password"),
-        request.args.get("current_password"),
-    )
+    """Change the password of the authenticated account."""
+    account = await change_password(request, request.ctx.session.bearer)
     return json("Password changed!", account.json)
 
 
 @app.post("api/test/auth/password/reset")
 @requires_two_step_verification("forgot-pass")
 async def on_reset_password(request):
-    """Reset the password of the account that completed two-step verification, password in the query overrides the form."""
-    account = await reset_password(
-        request, request.ctx.session.bearer, request.args.get("password")
-    )
+    """Reset the password of the account that completed two-step verification."""
+    account = await reset_password(request, request.ctx.session.bearer)
     return json("Password reset!", account.json)
 
 
@@ -306,9 +314,9 @@ async def on_reset_password(request):
 async def on_authorization(request):
     """Check if client is authorized with sufficient roles and permissions."""
     await check_roles(request, request.form.get("role"))
-    if request.form.get("permissions_required"):
+    if request.form.get("permissions-required"):
         await check_permissions(
-            request, *request.form.get("permissions_required").split(", ")
+            request, *request.form.get("permissions-required").split(", ")
         )
     return text("Account permitted!")
 
@@ -395,6 +403,14 @@ async def on_api_key_revoke(request):
     return json("API key revoked!", api_key.json)
 
 
+@app.post("api/test/key/revoke/all")
+@requires_authentication
+async def on_api_keys_revoke(request):
+    """Revoke every API key of the authenticated account."""
+    api_keys = await revoke_all_api_keys(request, request.ctx.session.bearer)
+    return json("API keys revoked!", [api_key.json for api_key in api_keys])
+
+
 @app.post("api/test/key/expire")
 @requires_api_key
 async def on_api_key_expire(request):
@@ -425,7 +441,7 @@ async def on_api_key_authenticate(request):
 async def on_api_key_authorization(request):
     """Check if client API key is authorized with sufficient permissions."""
     await check_api_key_permissions(
-        request, *request.form.get("permissions_required").split(", ")
+        request, *request.form.get("permissions-required").split(", ")
     )
     return text("API key permitted!")
 
@@ -493,6 +509,13 @@ async def on_stand_in_oauth_token(request, provider):
     """OAuth token retrieval for a provider that requires no network."""
     token_info = await oauth_decode(request, stand_in_oauth[provider])
     return json("Access token retrieved!", {"expires_at": token_info["expires_at"]})
+
+
+@app.post("api/test/oauth/stand-in/<provider>/revoke")
+async def on_stand_in_oauth_revoke(request, provider):
+    """OAuth token revocation for a provider that requires no network."""
+    await oauth_revoke(request, stand_in_oauth[provider])
+    return json("Access token revoked!", None)
 
 
 @app.route("api/test/oauth", methods=["GET", "POST"])
@@ -590,6 +613,5 @@ async def generate_schemas(app, loop):
 
 
 initialize_security(app, True)
-initialize_oauth(app)
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8000, workers=1, debug=True)

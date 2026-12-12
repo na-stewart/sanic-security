@@ -1,4 +1,7 @@
+import base64
 import datetime
+import functools
+import hashlib
 import os
 import secrets
 from email.mime.multipart import MIMEMultipart
@@ -9,6 +12,7 @@ import aiosmtplib
 from argon2 import PasswordHasher
 from captcha.audio import AudioCaptcha
 from captcha.image import ImageCaptcha
+from cryptography.fernet import Fernet
 from sanic.request import Request
 from sanic.response import json as sanic_json, HTTPResponse
 from sanic.utils import str_to_bool as sanic_str_to_bool
@@ -123,6 +127,34 @@ def json(message: str, data, status_code: int = 200) -> HTTPResponse:
     return sanic_json(
         {"message": message, "code": status_code, "data": data}, status=status_code
     )
+
+
+def get_oauth_cipher() -> Fernet:
+    """
+    Cipher used to encrypt token info, keyed with a value derived from config.SECRET.
+
+    Returns:
+        cipher
+    """
+    return Fernet(
+        base64.urlsafe_b64encode(
+            hashlib.sha256(
+                b"sanic-security-oauth" + str(config.SECRET).encode()
+            ).digest()
+        )
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def get_decoy_hash() -> str:
+    """
+    A hash verified against when logging into an account that does not exist, so the attempt takes as long as one
+    made against an account that does.
+
+    Returns:
+        decoy_hash
+    """
+    return password_hasher.hash("decoy-password")
 
 
 async def send_email(to_address, subject, data):

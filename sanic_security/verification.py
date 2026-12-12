@@ -74,13 +74,16 @@ async def request_two_step_verification(
     return two_step_session
 
 
-async def two_step_verification(request: Request, tag: str = "2sv") -> TwoStepSession:
+async def two_step_verification(
+    request: Request, tag: str = "2sv", code: str = None
+) -> TwoStepSession:
     """
     Validates a two-step verification attempt.
 
     Args:
         request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): code.
         tag (str): Label used to distinguish verification for specific purposes.
+        code (str): Overrides the code retrieved via the request form-data.
 
     Raises:
         NotFoundError
@@ -100,7 +103,7 @@ async def two_step_verification(request: Request, tag: str = "2sv") -> TwoStepSe
     two_step_session.validate()
     two_step_session.bearer.validate()
     try:
-        await two_step_session.check_code(request.form.get("code"))
+        await two_step_session.check_code(code or request.form.get("code"))
     except MaxedOutChallengeError as e:
         logger.warning(
             f"Client {get_ip(request)} has exceeded maximum two-step session {two_step_session.id} challenge attempts."
@@ -154,12 +157,13 @@ def requires_two_step_verification(func=None, *, tag="2sv"):
     return decorator if func is None else decorator(func)
 
 
-async def verify_account(request: Request) -> TwoStepSession:
+async def verify_account(request: Request, code: str = None) -> TwoStepSession:
     """
     Verifies the client's account via two-step session code.
 
     Args:
         request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): code.
+        code (str): Overrides the code retrieved via the request form-data.
 
     Raises:
         NotFoundError
@@ -178,7 +182,7 @@ async def verify_account(request: Request) -> TwoStepSession:
         raise DeactivatedError("Account already verified.", 403)
     two_step_session.validate()
     try:
-        await two_step_session.check_code(request.form.get("code"))
+        await two_step_session.check_code(code or request.form.get("code"))
     except MaxedOutChallengeError as e:
         logger.warning(
             f"Client {get_ip(request)} has exceeded maximum two-step session {two_step_session.id} challenge attempts "
@@ -193,12 +197,13 @@ async def verify_account(request: Request) -> TwoStepSession:
     return two_step_session
 
 
-async def captcha(request: Request) -> CaptchaSession:
+async def captcha(request: Request, code: str = None) -> CaptchaSession:
     """
     Validates a captcha challenge attempt.
 
     Args:
         request (Request): Sanic request parameter. Request body should contain form-data with the following argument(s): captcha.
+        code (str): Overrides the captcha retrieved via the request form-data.
 
     Raises:
         DeletedError
@@ -215,7 +220,7 @@ async def captcha(request: Request) -> CaptchaSession:
     captcha_session = await CaptchaSession.decode(request)
     captcha_session.validate()
     try:
-        await captcha_session.check_code(request.form.get("captcha"))
+        await captcha_session.check_code(code or request.form.get("captcha"))
     except MaxedOutChallengeError as e:
         logger.warning(
             f"Client {get_ip(request)} has exceeded maximum captcha session {captcha_session.id} challenge attempts."
