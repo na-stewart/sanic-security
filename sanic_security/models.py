@@ -382,11 +382,9 @@ class Session(BaseModel):
         Raises:
             DeactivatedError
         """
-        if self.active:
-            self.active = False
-            await self.save(update_fields=["active"])
-        else:
+        if not await type(self).filter(id=self.id, active=True).update(active=False):
             raise DeactivatedError("Session is already deactivated.", 403)
+        self.active = False
 
     def encode(self, response: HTTPResponse) -> None:
         """

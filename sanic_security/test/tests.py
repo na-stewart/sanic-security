@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
 
 import httpx
@@ -1536,6 +1537,30 @@ class MiscTest(TestCase):
             url("api/test/auth"),
         )  # Since session refresh handling is complete, it will be returned as a regular session now.
         assert authenticate_response.status_code == 200, authenticate_response.text
+
+    def test_authentication_refresh_is_single_use(self):
+        """Only one concurrent request can rotate an expired session."""
+        self.client.post(
+            url("api/test/account"),
+            data={"email": "refresh_race@misc.test", "username": "refresh_race"},
+        )
+        login_response = self.client.post(
+            url("api/test/auth/login"),
+            auth=("refresh_race@misc.test", "password"),
+        )
+        assert login_response.status_code == 200, login_response.text
+        expire_response = self.client.post(url("api/test/auth/expire"))
+        assert expire_response.status_code == 200, expire_response.text
+        expired_cookie = self.client.cookies.get("tkn_authent")
+
+        def refresh(_):
+            with httpx.Client(cookies={"tkn_authent": expired_cookie}) as client:
+                return client.post(url("api/test/auth")).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = sorted(executor.map(refresh, range(2)))
+
+        assert statuses in ([200, 401], [200, 403]), statuses
 
     def test_authentication_refresh_expired(self):
         """Session can no longer be refreshed once the period in which it can be has passed."""
