@@ -59,16 +59,19 @@ async def request_two_step_verification(
     Returns:
          two_step_session
     """
+    session_bearer = None
     with suppress(NotFoundError, JWTDecodeError):
         two_step_session = await TwoStepSession.decode(request)
         if two_step_session.active:
             await two_step_session.deactivate()
-        if not account:
-            account = two_step_session.bearer
-    if request.form.get("email"):
-        account = await Account.get_via_email(request.form.get("email"))
-    elif not account:
-        raise CredentialsError("Email not provided.")
+        session_bearer = two_step_session.bearer
+    if not account:
+        if request.form.get("email"):
+            account = await Account.get_via_email(request.form.get("email"))
+        elif session_bearer:
+            account = session_bearer
+        else:
+            raise CredentialsError("Email not provided.")
     two_step_session = await TwoStepSession.new(request, account, tag=tag)
     request.ctx.session = two_step_session
     return two_step_session
